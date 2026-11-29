@@ -1,10 +1,12 @@
-"""計分、連擊與星級評價。
+"""計分與星級評價（v10：拿掉連擊、電量、心情、血壓）。
 
-- 每吸掉一坨灰塵 +100；**連擊**（中間沒出包）每多一段再 +50
-- 出包（碰撞、踩樂高……）會中斷連擊並扣分；闖禁區、輾便便扣更多
-- 過關獎勵：基本分 + 剩餘電量 + 低於標準指令數（par）的獎勵 + 笨笨心情好的獎勵
+- 每吸掉一坨灰塵 +100；抓到小強、撿到零錢之類的彩蛋另外加分
+- 出包（碰撞、踩樂高……）扣分；闖禁區、輾便便扣更多；天災（地震）不扣
+- 分數最低 0（遊戲中也是）；新手關（不會爆炸的 0–2 關）受損不另外扣分，只扣碰撞本身
+- 過關獎勵：基本分 + 省下的步數 + 低於標準指令數（par）的獎勵 + 毫髮無傷
 
-星級：⭐ 過關；⭐⭐ 指令數 ≤ par；⭐⭐⭐ 再加上零違規且主人血壓沒超過 60。
+星級（v10）：三個條件各一顆星，沒過關就是 0 顆。
+    ⭐ 全部吸完（過關）  ⭐ 沒有受損（一次都沒壞）  ⭐ 步數用不到一半（上限的 50% 以內）
 """
 from collections import Counter
 
@@ -15,69 +17,64 @@ DEFAULT_PENALTY = -30
 BONUS = {"caught_roach": ("抓小強", 150), "cat_ride": ("貓咪計程車", 50), "toolbox": ("維修包", 50),
          "coin": ("撿到零錢", 50)}   # v8
 NO_FAULT = {"quake"}          # 天災不扣分（但一樣會中斷動作、回報給笨笨）
+STAR_RULES = [("cleared", "全部吸完"), ("no_damage", "沒有受損"), ("fast", "步數用不到一半")]
+
+
+def star_checks(game, damaged):
+    """三顆星各自有沒有拿到：[(鍵, 說明, True/False), ...]。damaged＝這關受損了幾次。"""
+    cleared = game.cleared
+    fast = bool(cleared and game.step_limit and game.steps * 2 < game.step_limit)
+    ok = {"cleared": cleared, "no_damage": cleared and not damaged, "fast": fast}
+    return [(k, label, bool(ok[k])) for k, label in STAR_RULES]
 
 
 class Scoreboard:
-    def __init__(self):
+    def __init__(self, gentle=False):
         self.score = 0
-        self.combo = 0
-        self.best_combo = 0
+        self.gentle = gentle          # True＝新手關：受損不扣分
         self.breakdown = Counter()
 
     def _add(self, key, pts):
-        self.score += pts
-        self.breakdown[key] += pts
+        before = self.score
+        self.score = max(self.score + pts, 0)      # v10：分數最低 0（以前新手關撞一次牆就 -90）
+        self.breakdown[key] += self.score - before
 
     def on_events(self, events):
         out = []
         for e in events:
             t = e["type"]
             if t == "cleaned":
-                self.combo += 1
-                self.best_combo = max(self.best_combo, self.combo)
                 self._add("清掃", 100)
-                if self.combo >= 2:
-                    bonus = 50 * (self.combo - 1)
-                    self._add("連擊", bonus)
-                    out.append({"type": "combo", "msg": f"🔥 連擊 x{self.combo}！+{100 + bonus}", "combo": self.combo})
             elif t in BONUS:
                 self._add(*BONUS[t])
                 out.append({"type": "bonus", "msg": f"🎁 {BONUS[t][0]} +{BONUS[t][1]}"})
             elif t in NO_FAULT:
                 continue
+            elif t == "damaged" and self.gentle:
+                continue
             elif t in INTERRUPT_EVENTS or t in PENALTY:
-                if self.combo >= 2:
-                    out.append({"type": "combo_break", "msg": f"連擊中斷（最高 x{self.combo}）"})
-                self.combo = 0
                 self._add("出包", PENALTY.get(t, DEFAULT_PENALTY))
         return out
 
-    def finalize(self, game, n_commands, bp, mood):
-        """關卡結束時的結算。回傳 dict（星級、分數、明細）。"""
+    def finalize(self, game, n_commands, damaged=0):
+        """關卡結束時的結算。damaged＝這關受損了幾次。回傳 dict（星級、分數、明細）。"""
         par = game.cfg.get("par")
         cleared = game.cleared
         if cleared:
             self._add("過關", 300)
-            self._add("剩餘電量", int(game.battery_pct * 2))
+            if game.step_limit:
+                self._add("省下的步數", 2 * max(game.step_limit - game.steps, 0))
             if par and n_commands < par:
                 self._add("指令精簡", 40 * (par - n_commands))
-            if mood.name == "開心":
-                self._add("笨笨很開心", 100)
-        if cleared and game.fragile and game.damage == 0 and game.level_id != 0:
-            self._add("毫髮無傷", 100)
-        stars = 0
-        if cleared:
-            stars = 1
-            if par is None or n_commands <= par:
-                stars = 2
-                if game.violations == 0 and bp.peak < 60:
-                    stars = 3
+            if game.fragile and not damaged and game.level_id != 0:
+                self._add("毫髮無傷", 100)
+        checks = star_checks(game, damaged)
         return {
             "level": game.level_id, "level_name": game.cfg["name"], "cleared": cleared, "failed": game.failed,
-            "stars": stars, "score": max(self.score, 0), "breakdown": dict(self.breakdown),
-            "n_commands": n_commands, "par": par, "violations": game.violations, "best_combo": self.best_combo,
-            "bp_peak_mmhg": int(round(115 + bp.peak * 0.85)), "mood_end": mood.name, "battery_pct": game.battery_pct,
-            "steps": game.steps,
+            "stars": sum(ok for _, _, ok in checks), "star_checks": checks,
+            "score": max(self.score, 0), "breakdown": dict(self.breakdown),
+            "n_commands": n_commands, "par": par, "violations": game.violations, "damaged": damaged,
+            "steps": game.steps, "step_limit": game.step_limit,
         }
 
 

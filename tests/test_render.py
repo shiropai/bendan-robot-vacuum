@@ -167,7 +167,8 @@ def test_result_card_shows_after_level_ends(progress):
         ui.session._absorb(ui.session.game.fail("time_up", "測試：時間到"))
         ui._render(force=True)
         assert ui.result.layout.display == "block" and "data-act='reset'" in ui.result.value
-        assert "data-act='back'" in ui.result.value and "時間到" in ui.result.value
+        assert "data-act='back'" in ui.result.value and "步數用完" in ui.result.value
+        assert "沒有受損" in ui.result.value and "步數用不到一半" in ui.result.value
         ui.act_in.value = json.dumps({"a": "reset", "id": 1})
         ui._render(force=True)
         assert ui.result.layout.display == "none" and not ui.session.game.over
@@ -175,17 +176,15 @@ def test_result_card_shows_after_level_ends(progress):
         ui.quit()
 
 
-def test_hud_splits_mood_change_into_tone_and_events(session_factory):
-    """罵它 -15，但同一句吸到灰塵又加回來：HUD 要分開寫，不然看起來像「罵了反而變開心」。"""
-    from bendan.render.hud import meters_html
+def test_hud_has_no_mood_bp_battery_or_combo(session_factory):
+    """v10：畫面上不顯示心情、血壓、電量、連擊（罵它只會頂嘴）。"""
+    from bendan.render.hud import meters_html, status_chips_html, status_line
     s = session_factory(0, "silly")
     drive(s, "笨蛋，往前走三格然後吸")
-    html_ = meters_html(s)
-    assert "這句：語氣 -15" in html_
-    s.mood.apply_events([{"type": "cleaned"}] * 3)     # 同一句又吸到三坨灰塵
-    assert "這句：語氣 -15、事件 +9" in meters_html(s)
-    drive(s, "右轉")                                 # 新的一句：重新計算
-    assert "語氣 -15" not in meters_html(s)
+    out = meters_html(s) + status_chips_html(s) + status_line(s)
+    for word in ("心情", "血壓", "電量", "連擊", "mmHg"):
+        assert word not in out, word
+    assert "受損" in out and "步" in out
 
 
 def test_robot_stops_to_listen_while_the_model_thinks(progress):
@@ -231,7 +230,7 @@ def test_record_button_and_director_are_wired(progress):
             if ui.future is None and not ui.session.busy():
                 break
             time.sleep(0.01)
-        bot = json.loads(ui._bot_html(None).split("'bd-botjs'>")[1].split("</script>")[0])
+        bot = json.loads(ui._bot_html().split("'bd-botjs'>")[1].split("</script>")[0])
         assert bot["cmd"] == "往前走 1 公尺" and bot["cmdN"] >= 1 and bot["lv"]
     finally:
         ui.quit()

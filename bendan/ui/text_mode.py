@@ -33,8 +33,7 @@ class NotebookView:
         self.frame += 1
         s = self.session
         with s.lock:
-            pic = render_svg(s.game, view=s.view, thinking=thinking, emotion=s.emotion,
-                             mood=s.mood.name if s.gameplay and s.mode == "silly" else None)
+            pic = render_svg(s.game, view=s.view, thinking=thinking, emotion=s.emotion)
             txt = hud_html(s, self.say, self.events, thinking)
         self.h_img.update(HTML(pic))
         self.h_txt.update(HTML(txt))

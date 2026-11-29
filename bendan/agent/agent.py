@@ -11,6 +11,7 @@ from .flavor import level_flavor, pick_flavor
 from .memory import Memory, events_to_text
 from .parsing import REPLY_SCHEMA, parse_reply
 from .perception import describe_world
+from ..gameplay.mood import tone_prompt
 from .prompts import (ACTION_SPEC, FEEDBACK_TEXT, PERSONA_SERIOUS, PERSONA_SILLY, REFUSE_TEXT,
                       SILLY_STRENGTH)
 
@@ -45,12 +46,15 @@ class Agent:
             persona = PERSONA_SILLY + SILLY_STRENGTH[self.effective_silliness(game, mood)]
         return persona + "\n\n" + ACTION_SPEC
 
-    def build_messages(self, game, command, feedback_events=None, mood=None, refuse=False):
+    def build_messages(self, game, command, feedback_events=None, mood=None, refuse=False, tone=None):
+        """tone（v10 遊戲用）：主人這一句的語氣 → 【主人的語氣】；mood（只剩評估的心情實驗用）→ 【你的心情】。"""
         hints = self.route_hints and game.cfg.get("route_hints", True)   # 進階關卡：導航壞了，要玩家指路
         world = describe_world(game, hints=hints, vision=game.cfg.get("vision"))
         mem = self.memory.to_text(game)
         mood_txt = (f"\n\n【你的心情】{mood.prompt_text(react=feedback_events is None)}"
                     if (mood is not None and self.mode == "silly") else "")
+        if tone is not None and self.mode == "silly" and feedback_events is None and (ttxt := tone_prompt(tone)):
+            mood_txt += f"\n\n【主人的語氣】{ttxt}"
         self.last_flavor = None
         if self.flavor and self.mode == "silly":
             ftxt, self.last_flavor = pick_flavor(game, self.rng, mood)
@@ -64,9 +68,9 @@ class Agent:
                     f"【世界狀態】\n{world}\n\n【記憶】\n{mem}{mood_txt}\n\n" + FEEDBACK_TEXT)
         return [{"role": "system", "content": self.system_prompt(game, mood)}, {"role": "user", "content": user}]
 
-    def think(self, game, command, feedback_events=None, lock=None, mood=None, refuse=False):
+    def think(self, game, command, feedback_events=None, lock=None, mood=None, refuse=False, tone=None):
         with (lock or nullcontext()):          # 讀取世界狀態時上鎖（背景執行緒安全）
-            messages = self.build_messages(game, command, feedback_events, mood, refuse)
+            messages = self.build_messages(game, command, feedback_events, mood, refuse, tone=tone)
         temperature = 0.2 if self.mode == "serious" else (level_flavor(game)["temperature"] if self.flavor else 0.8)
         result = {"command": command, "mode": self.mode, "raws": [], "errors": [],
                   "format_ok": False, "retried": False, "ok": False, "dazed": False,

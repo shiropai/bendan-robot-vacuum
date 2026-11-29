@@ -46,7 +46,7 @@ from .. import llm
 from ..gameplay.progress import Progress
 from ..gameplay.scoring import stars_text
 from ..render import dialog_html, log_html, result_card_html, status_chips_html
-from ..render.board import EMOTION_ICON, MOOD_LID
+from ..render.board import EMOTION_ICON, lid_color
 from ..render.scene import scene_html
 from ..session import EXECUTOR, Session
 from ..world.constants import E
@@ -828,12 +828,12 @@ class WidgetGame:
         self.say = text
         self.say_n += 1
 
-    def _bot_html(self, mood):
+    def _bot_html(self):
         """笨笨的即時狀態（小小的 JSON）：前端用它畫連續移動（每格 30 幀）和朗讀笨笨說的話。"""
         s, g = self.session, self.session.game
         st = {"x": g.pos[0], "y": g.pos[1], "f": g.facing, "tick": self.tick_s,
-              "lid": MOOD_LID.get(mood, "#98c1d9"), "emo": EMOTION_ICON.get(s.emotion, ""),
-              "think": self.future is not None, "low": g.battery_pct < 25, "vac": g.vacuum, "drv": g.driving,
+              "lid": lid_color(None, s.emotion if s.mode == "silly" else None), "emo": EMOTION_ICON.get(s.emotion, ""),
+              "think": self.future is not None, "low": g.has_battery and g.battery_pct < 25, "vac": g.vacuum, "drv": g.driving,
               "sayN": self.say_n, "say": self.say, "sayEmo": s.emotion or "普通", "tts": bool(self.tb_tts.value),
               # 🎬 錄影的字幕和檔名用：最近一句主人的指令、關卡名稱
               "cmdN": s.history[-1]["no"] if s.history else 0, "cmd": s.history[-1]["cmd"] if s.history else "",
@@ -1166,8 +1166,7 @@ class WidgetGame:
         self.dirty = False
         s = self.session
         with s.lock:
-            mood = s.mood.name if s.gameplay and s.mode == "silly" else None
-            board = scene_html(s.game, mood=mood, emotion=s.emotion, thinking=thinking, tick=self.tick_s)
+            board = scene_html(s.game, emotion=s.emotion, thinking=thinking, tick=self.tick_s)
             result = result_card_html(s, has_next=self._next_unlocked()) if s.game.over else ""
             values = {
                 "board": board,
@@ -1176,7 +1175,7 @@ class WidgetGame:
                 "bubble": dialog_html(s, self.say, thinking),
                 "side": log_html(s, self.events),
                 "result": result,
-                "botw": self._bot_html(mood),
+                "botw": self._bot_html(),
             }
         for name, value in values.items():
             w = getattr(self, name)

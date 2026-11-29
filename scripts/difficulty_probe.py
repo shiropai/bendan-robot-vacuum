@@ -5,7 +5,7 @@
 - lazy（偷懶玩家）：一直說「請去吸最近的灰塵」，完全靠 AI 自己找路。v2 這樣就能輕鬆過關 → 「AI 太聰明」。
 - precise（精準玩家）：看整張地圖算好最短路線，講「請往前走1.5公尺，右轉，往前走1公尺，吸」這種精確指令，
   並照關卡「一次記得幾個動作」拆句。
-兩種玩家都會在灰塵清完、或出現低電量警告時說「請回充電座」。
+兩種玩家都會在灰塵清完時說「請回充電座」（v10 沒有電量了；有電量的自訂關卡才會看低電量警告）。
   （停電關它也看得到整張地圖 → 是「理想玩家」的上限，真人只會更難。）
 
     python scripts/difficulty_probe.py --runs 2 --levels 0-10      # 課程 API（約 20–40 分鐘）
@@ -83,7 +83,7 @@ def drive(session, command):
 def play_one(level, strategy, run, logger, save_dir):
     progress = Progress(path=Path(save_dir) / f"p_{level}_{strategy}_{run}.json", unlock_all=True)
     s = Session(level, "silly", feedback_rounds=1, logger=logger, progress=progress, seed=1000 + run)
-    cap = (s.command_limit or 24) + 1
+    cap = (s.command_limit or 40) + 1          # v10：沒有指令上限了，失敗只看步數 → 最多講 40 句就放棄
     t0 = time.perf_counter()
     for _ in range(cap):
         if s.game.over:
@@ -93,8 +93,8 @@ def play_one(level, strategy, run, logger, save_dir):
     r = s.result or {}
     return {"level": level, "name": g.cfg["name"], "strategy": strategy, "run": run, "cleared": g.cleared,
             "failed": g.failed or ("" if g.cleared else "gave_up"), "n_commands": s.n_commands, "steps": g.steps,
-            "dirt_left": len(g.dirt), "quirks": ev["quirk"], "forgot": ev["forgot"], "refused": ev["refused"],
-            "collisions": ev["collision"], "violations": g.violations, "bp_peak": s.bp.mmhg if not r else r["bp_peak_mmhg"],
+            "dirt_left": len(g.dirt), "quirks": ev["quirk"], "forgot": ev["forgot"],
+            "collisions": ev["collision"], "violations": g.violations, "damaged": ev["damaged"],
             "stars": r.get("stars", 0), "score": r.get("score", 0), "seconds": round(time.perf_counter() - t0, 1)}
 
 
@@ -153,7 +153,7 @@ def main():
                     rows.append(row)
                     print(f"L{lv:>2} {st:<7} run{run}: {'過關' if row['cleared'] else '失敗(' + row['failed'] + ')'}"
                           f"  指令 {row['n_commands']:>2}  恍神 {row['quirks']}  記性 {row['forgot']}  "
-                          f"拒絕 {row['refused']}  {row['seconds']}s", flush=True)
+                          f"步數 {row['steps']}  受損 {row['damaged']}  {row['seconds']}s", flush=True)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w", newline="", encoding="utf-8") as f:

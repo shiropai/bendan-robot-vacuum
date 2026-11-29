@@ -1,4 +1,4 @@
-"""HUD：對話框、指令紀錄、三條量表（電量／心情／主人血壓）、朝向、難度標籤、分數連擊、事件列表、結算卡片（HTML）。
+"""HUD：對話框、指令紀錄、量表（受損／步數）、朝向、難度標籤、分數、事件列表、結算卡片（HTML）。
 
 文字模式用 `hud_html()`（全部疊在一起）；遊戲視窗把它拆成 `bubble_html` / `history_html` / `side_html` 三塊。
 """
@@ -13,8 +13,8 @@ EVENT_ICON = {"collision": "💥", "lego": "🧱", "tangled": "🔌", "jammed": 
               "entered_forbidden": "🚫", "cleaned": "✨", "level_clear": "🎉", "docked": "🔋", "charged": "⚡",
               "navigating": "🧭", "stopped": "✋", "suck_empty": "💨", "no_path": "❓", "rule": "📝", "smeared": "💩",
               "slip": "💦", "suck_water": "⚡", "low_battery": "🪫", "out_of_battery": "🪫", "spill": "🧃",
-              "dog_poop": "💩", "doorbell": "🔔", "pet_moved": "🐾", "mood": "💭", "tone": "🗣️", "combo": "🔥",
-              "combo_break": "💔", "refused": "🙅", "dazed": "😵", "level_fail": "💀", "level_result": "🏁",
+              "dog_poop": "💩", "doorbell": "🔔", "pet_moved": "🐾", "tone": "🗣️", "slow": "🐢",
+              "refused": "🙅", "dazed": "😵", "level_fail": "💀", "level_result": "🏁",
               "achievement": "🏅", "guardrail": "🛡️", "quirk": "🙃", "forgot": "🧠",
               "leak": "💧", "voice": "🎤", "shout": "📢",
               "damaged": "💨", "exploded": "💥", "fell": "🕳️", "rescued": "🙌", "banana": "🍌", "banana_drop": "🍌",
@@ -36,7 +36,6 @@ CHIP_CSS = ("display:inline-block;background:#f1f3f5;border:1px solid #dee2e6;bo
             "margin:0 4px 2px 0;font-size:12px")
 TAG_CSS = "background:#e9f5ee;color:#2a7a52;border-radius:8px;padding:0 6px;font-size:11px"
 FLAG_CSS = "background:#fff0e6;color:#b5451b;border-radius:8px;padding:0 6px;font-size:11px;margin-left:4px"
-MOOD_COLOR = {"開心": "#2a9d8f", "普通": "#4895ef", "不爽": "#f4a261", "鬧彆扭": "#e63946"}
 
 
 def _bar(label, pct, color, text):
@@ -52,21 +51,31 @@ def _battery_color(p):
     return "#2a9d8f" if p >= 50 else "#f4a261" if p >= 25 else "#e63946"
 
 
-def _bp_color(v):
-    return "#2a9d8f" if v < 30 else "#f4a261" if v < 60 else "#e63946"
-
-
 def meters_html(session):
+    """量表（v10）：受損程度、剩下的步數（有電量的關卡才加電量條）。"""
+    from ..world.constants import DAMAGE_STAGES, MAX_DAMAGE
     g = session.game
-    rows = [_bar("🔋 電量", g.battery_pct, _battery_color(g.battery_pct), f"{g.battery_pct:.0f}%")]
-    if session.gameplay:
-        m, bp = session.mood, session.bp
-        rows.append(_bar("💗 心情", m.value, MOOD_COLOR[m.name], f"{m.emoji} {m.name}（{m.value:.0f}）"))
-        if turn := m.turn_text():      # 語氣和事件分開顯示：罵它 -15，但同一句吸到灰塵又 +9，不然看起來像「罵了反而變開心」
-            rows.append(f"<div class='bd-moodturn' style='font-size:11px;color:#888;margin:-2px 0 2px 70px'>"
-                        f"{html.escape(turn)}</div>")
-        rows.append(_bar("🩸 主人血壓", bp.value, _bp_color(bp.value), f"{bp.mmhg} mmHg {bp.label}"))
+    rows = []
+    if g.has_battery:
+        rows.append(_bar("🔋 電量", g.battery_pct, _battery_color(g.battery_pct), f"{g.battery_pct:.0f}%"))
+    dmg = min(g.damage, MAX_DAMAGE)
+    label = "完好" if dmg <= 0 else ("爆炸了" if dmg >= MAX_DAMAGE else f"{DAMAGE_STAGES[dmg][0]} {dmg}/{MAX_DAMAGE - 1}")
+    rows.append(_bar("🛠️ 受損", 100 * dmg / (MAX_DAMAGE - 1), _battery_color(100 - 100 * dmg / (MAX_DAMAGE - 1)), label))
+    if g.step_limit:
+        left = g.steps_left
+        rows.append(_bar("👣 步數", 100 * left / g.step_limit, _battery_color(100 * left / g.step_limit),
+                         f"剩 {left} / {g.step_limit} 步"))
     return "".join(rows)
+
+
+def star_checks_html(r):
+    """結算的三個星星條件：✔ 全部吸完 ✔ 沒有受損 ✘ 步數用不到一半。"""
+    items = []
+    for key, label, ok in r.get("star_checks", []):
+        extra = f"（{r['steps']}/{r['step_limit']} 步）" if key == "fast" and r.get("step_limit") else ""
+        items.append(f"<span class='bd-star {'bd-star-ok' if ok else 'bd-star-no'}'>{'⭐' if ok else '☆'} "
+                     f"{html.escape(label)}{extra}</span>")
+    return f"<div class='bd-res-stars-why'>{''.join(items)}</div>" if items else ""
 
 
 def result_html(session):
@@ -86,12 +95,12 @@ def result_html(session):
     if ok and isinstance(r["level"], int):
         nxt = "<div style='margin-top:6px'>👉 輸入 <code>/next</code> 挑戰下一關，或 <code>/reset</code> 重玩拿更多星星。</div>"
     elif not ok:
-        nxt = "<div style='margin-top:6px'>👉 輸入 <code>/reset</code> 再試一次。說話溫柔一點，笨笨會比較聽話喔。</div>"
+        nxt = "<div style='margin-top:6px'>👉 輸入 <code>/reset</code> 再試一次。一次少講幾個動作、看到不對就喊「停」。</div>"
     return (f"<div style='border:3px solid {color};border-radius:12px;padding:10px 14px;margin-top:6px;max-width:460px'>"
             f"<div style='font-size:20px;font-weight:bold;color:{color}'>{title} "
             f"<span style='font-size:22px'>{stars_text(r['stars'])}</span></div>"
-            f"<div style='font-size:15px;margin:4px 0'>總分 <b>{r['score']}</b>｜指令 {r['n_commands']} 句{par}｜"
-            f"最高連擊 x{r['best_combo']}｜血壓最高 {r['bp_peak_mmhg']} mmHg</div>"
+            f"<div style='font-size:15px;margin:4px 0'>總分 <b>{r['score']}</b>｜指令 {r['n_commands']} 句{par}</div>"
+            f"{star_checks_html(r)}"
             f"<table style='font-size:12px;border-collapse:collapse'>{rows}</table>{quote}{ach}{nxt}</div>")
 
 
@@ -153,10 +162,7 @@ def status_line(session):
         cmd += f"（標準 {g.cfg['par']}）"
     if session.commands_left() is not None:
         cmd += f"｜<b style='color:#d62828'>剩 {session.commands_left()} 句</b>"
-    score = ""
-    if session.gameplay:
-        combo = f"｜🔥 連擊 x{session.score.combo}" if session.score.combo >= 2 else ""
-        score = f"<b>分數 {session.score.score}</b>{combo}｜"
+    score = f"<b>分數 {session.score.score}</b>｜" if session.gameplay else ""
     steps = f"｜⏱️ 剩 {g.steps_left} 步" if g.step_limit else ""
     return (f"<div style='font-size:13px;color:#444;margin-top:4px'>{html.escape(level_title(g.level_id))}｜{mode}｜"
             f"{score}灰塵剩 {len(g.dirt)}｜{cmd}{steps}｜違規 {g.violations}</div>")
@@ -212,21 +218,23 @@ def levels_html(progress):
 
 def difficulty_html():
     """難度曲線一覽：每一關新增的機制與難度參數。"""
-    from ..world.levels import CAMPAIGN, get_level
+    from ..world import Game
+    from ..world.levels import CAMPAIGN
     rows = []
     for lid in CAMPAIGN:
-        c = get_level(lid)
+        g = Game(lid)
+        c = g.cfg
         q = (c.get("quirks") or {}).get("chance", 0)
         cells = [level_title(lid), f"{q:.0%}" if q else "—",
                  "❌ 要指路" if c.get("route_hints", True) is False else "✅",
-                 str(c.get("max_plan") or "—"), str(c.get("command_limit") or "—"), str(c.get("step_limit") or "—"),
-                 c.get("new", "教學關")]
+                 str(c.get("max_plan") or "—"), str(g.step_limit or "—"),
+                 f"{c['command_cost']} 步" if c.get("command_cost") else "—", c.get("new", "教學關")]
         rows.append("<tr>" + "".join(f"<td>{html.escape(x)}</td>" for x in cells) + "</tr>")
-    head = "".join(f"<th>{h}</th>" for h in ["關卡", "恍神率", "自動導航", "一次記得", "指令上限", "步數上限", "新機制"])
+    head = "".join(f"<th>{h}</th>" for h in ["關卡", "恍神率", "自動導航", "一次記得", "步數上限", "每句話花", "新機制"])
     return ("<table style='font-family:sans-serif;font-size:12px;border-collapse:collapse'>"
             f"<tr>{head}</tr>{''.join(rows)}</table>"
-            "<div style='font-family:sans-serif;font-size:12px;color:#666'>恍神率會隨心情變化：開心 ×0.5、普通 ×1、"
-            "不爽 ×1.5、鬧彆扭 ×2（正經模式再 ×0.5）。</div>")
+            "<div style='font-family:sans-serif;font-size:12px;color:#666'>星星：全部吸完、沒有受損、步數用不到一半，"
+            "各一顆。</div>")
 
 
 def achievements_html(progress):
@@ -272,7 +280,7 @@ def damage_chip(game):
 
 
 def status_chips_html(session):
-    """右上角的狀態小標籤：受損、剩下步數、剩下灰塵（有指令上限的關卡再加剩幾句）。"""
+    """右上角的狀態小標籤：受損、剩下步數、剩下灰塵（有指令上限的自訂關卡再加剩幾句）。"""
     g = session.game
     chips = [damage_chip(g)]
     if g.step_limit:
@@ -307,6 +315,7 @@ def result_card_html(session, has_next=False):
     reason = "" if ok else f"<div class='bd-res-reason'>{html.escape(FAIL_TEXT.get(r.get('failed'), '這一關沒過'))}</div>"
     rows = "".join(f"<tr><td>{html.escape(k)}</td><td>{v:+d}</td></tr>" for k, v in r["breakdown"].items())
     par = f"（標準 {r['par']} 句）" if r.get("par") else ""
+    why = star_checks_html(r)
     ach = "".join(f"<div class='bd-res-ach'>🏅 <b>{html.escape(a['icon'] + ' ' + a['name'])}</b>：{html.escape(a['desc'])}</div>"
                   for a in session.new_achievements)
     quote = f"<div class='bd-res-quote'>本關金句：「{html.escape(r['quote'])}」</div>" if r.get("quote") else ""
@@ -316,9 +325,8 @@ def result_card_html(session, has_next=False):
     btns += "<button class='bd-cardbtn' data-act='back'>⬅ 回主畫面</button>"
     return (f"<div class='bd-result {'bd-result-ok' if ok else 'bd-result-fail'}'>"
             f"<div class='bd-res-title'>{title} <span class='bd-res-stars'>{stars_text(r['stars'])}</span></div>{reason}"
-            f"<div class='bd-res-line'>總分 <b>{r['score']}</b>｜指令 {r['n_commands']} 句{par}</div>"
+            f"{why}<div class='bd-res-line'>總分 <b>{r['score']}</b>｜指令 {r['n_commands']} 句{par}</div>"
             f"<table class='bd-res-table'>{rows}</table>{quote}{ach}<div class='bd-res-btns'>{btns}</div></div>")
 
 
-FAIL_TEXT = {"exploded": "💥 笨笨爆炸了", "time_up": "⏱️ 時間到：步數或指令用完了", "owner_faint": "🤯 主人氣昏了",
-             "out_of_battery": "🪫 笨笨沒電了"}
+FAIL_TEXT = {"exploded": "💥 笨笨爆炸了", "time_up": "👣 步數用完了", "out_of_battery": "🪫 笨笨沒電了"}

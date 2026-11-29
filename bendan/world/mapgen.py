@@ -116,7 +116,6 @@ def _attempt(rng):
         "forbidden": forbidden,
         "need_home": need_home,
         "silliness": rng.choice([1, 2, 2, 3]),
-        "battery": 100,
         "par": n_dirt + (2 if need_home else 1),
         "incidents": incidents,
         "quirks": {"chance": 0.12},

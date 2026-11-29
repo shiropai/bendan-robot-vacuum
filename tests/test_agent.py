@@ -44,9 +44,12 @@ def test_parse_reply_reports_broken_json():
     assert plan is None and "JSON" in errs[0]
 
 
-def test_describe_world_mentions_battery_and_hazards():
-    text = describe_world(Game(4))
-    assert "電量" in text and "狗便便" in text
+def test_describe_world_mentions_hazards_and_battery_only_when_enabled():
+    g = Game(4)
+    text = describe_world(g)
+    assert "電量" not in text and "狗便便" in text          # v10：遊戲沒有電量
+    g.has_battery = True
+    assert "電量" in describe_world(g)
 
 
 def test_forbid_and_allow_rooms_with_aliases():
@@ -190,3 +193,32 @@ def test_route_hints_cover_every_listed_pile_with_landmarks():
     (got,) = before - set(g.dirt)
     from bendan.agent.perception import landmark
     assert landmark(Game(5), got) == "書櫃旁" and g.violations == 0
+
+
+def test_fake_llm_answers_in_cm_like_the_real_model():
+    """v10（組員回報 #10）：假模型跟真模型一樣回 cm；舊的格數 n 還是看得懂。"""
+    import json as _json
+    from bendan.agent.parsing import parse_reply
+    from bendan.llm import FakeLLM
+    raw = FakeLLM(think_time=None).chat([{"role": "system", "content": "精準"},
+                                          {"role": "user", "content": "【主人指令】\n往前走 1.5 公尺然後吸"}])
+    acts = _json.loads(raw)["actions"]
+    assert {"op": "forward", "cm": 150} in acts and not any("n" in a for a in acts)
+    plan, _ = parse_reply(raw)
+    assert plan["actions"][0] == {"op": "forward", "n": 3}
+    old, _ = parse_reply('{"actions": [{"op": "forward", "n": 2}], "say": "好"}')
+    assert old["actions"][0] == {"op": "forward", "n": 2}
+
+
+def test_fake_llm_talks_back_when_insulted():
+    from bendan.agent.parsing import parse_reply
+    from bendan.gameplay import analyze_tone
+    from bendan.llm import FakeLLM
+    agent, g = Agent("silly"), Game(1)
+    msgs = agent.build_messages(g, "笨蛋 左轉", tone=analyze_tone("笨蛋 左轉"))
+    fake, says = FakeLLM(seed=1, think_time=None), set()
+    for _ in range(10):
+        plan, _ = parse_reply(fake.chat(msgs))
+        if plan:                                   # 賣蠢模式偶爾故意吐壞掉的 JSON
+            says.add(plan["say"])
+    assert says and says <= set(FakeLLM.GRUMPY) | {"左右是相對的嘛～"}

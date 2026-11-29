@@ -5,7 +5,7 @@
 """
 import json
 
-from .board import EMOJI, EMOTION_ICON, FORBIDDEN_FILL, MOOD_LID, ROOM_COLORS
+from .board import EMOJI, EMOTION_ICON, FORBIDDEN_FILL, ROOM_COLORS, lid_color
 
 
 def scene_state(game, mood=None, emotion=None, thinking=False, tick=0.25):
@@ -33,8 +33,8 @@ def scene_state(game, mood=None, emotion=None, thinking=False, tick=0.25):
         "objects": [[x, y, EMOJI[o]] for (x, y), o in sorted(game.objects.items()) if vis((x, y))],
         "home": list(game.home) if game.home else None,
         "robot": {"x": game.pos[0], "y": game.pos[1], "facing": game.facing,
-                  "lid": MOOD_LID.get(mood, "#98c1d9"), "emotion": EMOTION_ICON.get(emotion, ""),
-                  "thinking": bool(thinking), "low": game.battery_pct < 25,
+                  "lid": lid_color(mood, emotion), "emotion": EMOTION_ICON.get(emotion, ""),
+                  "thinking": bool(thinking), "low": game.has_battery and game.battery_pct < 25,
                   "driving": game.driving, "vac": game.vacuum,
                   "dmg": game.damage, "rider": "cat" if game.rider else None},
         "tick": tick,                    # 前端用來算等速移動的速度（每個 tick 走一格）

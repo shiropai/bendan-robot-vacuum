@@ -1,13 +1,15 @@
 """離線測試用的規則式假模型 FakeLLM。
 
 只看得懂簡單中文；賣蠢模式下會隨機左右顛倒、多走十倍、或吐出壞掉的 JSON。
-也會「演」心情：鬧彆扭時頂嘴、被哄會撒嬌，讓沒有 API 的時候也能測完整的玩法。
+也會「演」語氣：被罵會頂嘴、被誇會撒嬌（v10 看【主人的語氣】；舊的【你的心情】也還看得懂），
+讓沒有 API 的時候也能測完整的玩法。
+v10：`forward` 跟真模型一樣回 `cm`（以前回格數 `n`，整局流程的測試都只測到 `n`）。
 """
 import json
 import random
 import re
 
-from ..world.units import parse_length_cells
+from ..world.units import CELL_CM, parse_length_cells
 import time
 
 MAX_FORWARD = 60
@@ -83,6 +85,9 @@ class FakeLLM:
         first = next(m["content"] for m in messages if m["role"] == "user")
         mood = re.search(r"【你的心情】\s*(\S+?)（", first)
         mood = mood.group(1) if mood else "普通"
+        tone = re.search(r"【主人的語氣】([^\n]*)", first)
+        if tone:                                   # v10：只看這一句的語氣
+            mood = "不爽" if re.search("罵你|催你|大吼|重複", tone.group(1)) else "開心" if "撒嬌" in tone.group(1) else mood
 
         if "【執行結果】" in last:
             return self._out([], self.rng.choice(self.OOPS), "委屈")
@@ -120,4 +125,6 @@ class FakeLLM:
 
     @staticmethod
     def _out(actions, say, emotion):
+        # 跟真模型一樣用公分（parse_simple_command 內部算格數，輸出時才換成 cm）
+        actions = [{"op": "forward", "cm": a["n"] * CELL_CM} if a["op"] == "forward" else a for a in actions]
         return json.dumps({"actions": actions, "say": say, "emotion": emotion}, ensure_ascii=False)

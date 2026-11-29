@@ -32,14 +32,13 @@ def strip_html(text):
 
 def status(s):
     g = s.game
-    line = f"[{level_title(g.level_id)}] 灰塵剩 {len(g.dirt)}｜電量 {g.battery_pct:.0f}%｜指令 {s.n_commands}"
+    line = f"[{level_title(g.level_id)}] 灰塵剩 {len(g.dirt)}｜受損 {g.damage}｜指令 {s.n_commands}"
     if s.commands_left() is not None:
         line += f"（剩 {s.commands_left()} 句）"
     if g.step_limit:
         line += f"｜剩 {g.steps_left} 步"
     if s.gameplay:
-        line += (f"｜心情 {s.mood.emoji}{s.mood.name}({s.mood.value:.0f})｜血壓 {s.bp.mmhg}mmHg"
-                 f"｜分數 {s.score.score}")
+        line += f"｜分數 {s.score.score}"
         mods = "  ".join(f"{i}{t}" for i, t in s.modifiers())
         if mods:
             line += "\n" + mods

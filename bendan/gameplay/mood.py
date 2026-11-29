@@ -1,11 +1,12 @@
-"""笨笨的心情系統（靈感：《教妹妹開車》——語氣太兇，對方會鬧情緒、頂嘴）。
+"""語氣分析（靈感：《教妹妹開車》——語氣太兇，對方會頂嘴）。
 
-玩家「怎麼說」和「說什麼」一樣重要：
-- 說「請」「謝謝」、稱讚、道歉 → 心情變好 → 比較聽話（賣蠢強度 −1）
-- 罵它「笨蛋」、一直催「快點」、連打驚嘆號、一直重複同一句 → 心情變差 → 更愛頂嘴、甚至拒絕做事
-- 遊戲事件也會影響心情：踩到樂高會痛、充飽電很開心、吸乾淨有成就感
+v10：拿掉心情值。玩家「怎麼說」只影響笨笨**怎麼回話**，不影響分數、恍神率，也不會拒絕做事：
+- 罵它「笨蛋」→ 一定先回嘴一句；一直催「快點」、連打驚嘆號 → 帶點委屈或酸你一句
+- 說「請」「謝謝」、稱讚、道歉 → 語氣輕快、撒嬌
+每句指令只看「這一句」的語氣（`tone_prompt`），不會累積，畫面上也不顯示任何數字。
 
-語氣分析刻意用「規則式」而不是 LLM：結果穩定、可重現，玩家也學得會怎麼哄它。
+語氣分析刻意用「規則式」而不是 LLM：結果穩定、可重現、沒有額外延遲。
+`Mood` 類別只留給評估的「心情實驗」（`evaluation.run_mood_eval`），遊戲本身不再使用。
 """
 from dataclasses import dataclass, field
 
@@ -38,6 +39,15 @@ EVENT_MOOD = {
 
 INSULT_REACTION = ("主人這句話在罵你：say 一定要先回嘴一句（委屈、傲嬌或酸回去都可以，不准罵髒話），"
                    "不要假裝沒聽到；actions 照你現在的心情決定")
+# v10：遊戲裡沒有心情值了，語氣只影響台詞 → actions 一律照指令做（頂嘴只是嘴巴上）
+TONE_LINES = [
+    ("罵人", "主人這句話在罵你：say 一定要先回嘴一句（委屈、傲嬌或酸回去都可以，不准罵髒話），不要假裝沒聽到。"),
+    ("催促", "主人在催你：say 帶點委屈或酸主人一句（例如「催什麼催，我輪子很短欸」）。"),
+    ("大吼", "主人在對你大吼：say 可以抱怨主人很兇。"),
+    ("一直重複", "主人一直重複同一句：say 可以吐槽「我聽到了啦」。"),
+]
+SWEET_LINE = "主人有好好說話（{tags}）：say 語氣輕快、可以撒嬌或得意一下。"
+ACT_ANYWAY = "不管主人語氣怎樣，actions 都要照主人的指令做（頂嘴只是嘴巴上）。"
 
 PROMPTS = {
     "開心": "主人對你很好，你很願意配合，actions 要照指令做好。say 語氣輕快、可以撒嬌。",
@@ -47,12 +57,23 @@ PROMPTS = {
 }
 
 
+def tone_prompt(tone):
+    """【主人的語氣】那一段（v10）：只看主人「這一句」的語氣；沒有語氣標籤回傳空字串。"""
+    if tone is None or not tone.tags:
+        return ""
+    lines = [text for tag, text in TONE_LINES if tag in tone.tags]
+    if not lines and tone.coaxing:
+        lines.append(SWEET_LINE.format(tags="、".join(tone.tags)))
+    if not lines:
+        return ""
+    return "".join(lines) + ACT_ANYWAY
+
+
 @dataclass
 class Tone:
     delta: int = 0
     tags: list = field(default_factory=list)
-    bp: int = 0                 # 對主人血壓的影響（越罵越氣）
-    coaxing: bool = False       # 有沒有好好說話（請／稱讚／道歉，且沒罵人）→ 這次不會被拒絕
+    coaxing: bool = False       # 有沒有好好說話（請／稱讚／道歉，且沒罵人）
 
     def describe(self):
         return "、".join(self.tags)
@@ -69,7 +90,7 @@ def analyze_tone(text, previous=None):
     if polite := _hits(t, POLITE):
         tone.delta += min(4 * len(polite), 8)
         tone.tags.append("有禮貌")
-        tone.coaxing = True      # 好好說話 → 這次不會被拒絕（但心情還是要慢慢哄回來）
+        tone.coaxing = True
     if praise := _hits(t, PRAISE):
         tone.delta += min(8 * len(praise), 16)
         tone.tags.append("稱讚")
@@ -80,16 +101,13 @@ def analyze_tone(text, previous=None):
         tone.coaxing = True
     if insult := _hits(t, INSULT):
         tone.delta -= min(15 * len(insult), 30)
-        tone.bp += 3
         tone.tags.append("罵人")
         tone.coaxing = False
     if _hits(t, URGE):
         tone.delta -= 5
-        tone.bp += 2
         tone.tags.append("催促")
     if t.count("!") + t.count("！") >= 3:
         tone.delta -= 4
-        tone.bp += 2
         tone.tags.append("大吼")
     if previous and t == previous.strip() and len(t) > 1:
         tone.delta -= 3
