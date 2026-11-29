@@ -5,7 +5,8 @@
     python scripts/check_v10.py order       # 2. 輸出順序 say 先 vs actions 先：照做率有沒有變
     python scripts/check_v10.py tone        # 3. 罵它（【主人的語氣】）之後，動作還是不是照做
     python scripts/check_v10.py testmode    # 4. 🧪 測試模式完整跑一次要多久
-    python scripts/check_v10.py all         # 1–4 全部
+    python scripts/check_v10.py temper      # 5. （v10.1）鬧脾氣的台詞對不對得上：不理你／唱反調
+    python scripts/check_v10.py all         # 1–5 全部
 
 步數上限另外用 `python scripts/difficulty_probe.py --runs 1 --strategies precise --levels 0-10` 跑。
 結果印成 Markdown，並存到 logs/check_v10_<項目>.json。全部固定 seed，重跑結果一樣。
@@ -29,6 +30,7 @@ from bendan.evaluation import testmode  # noqa: E402
 from bendan.evaluation.metrics import _case_seed, normalize, short_to_actions  # noqa: E402
 from bendan.evaluation.testset import MULTI_TESTS, TEST_SET  # noqa: E402
 from bendan.gameplay import analyze_tone  # noqa: E402
+from bendan.gameplay.mood import CONTRARY, IGNORE  # noqa: E402
 from bendan.world import Game  # noqa: E402
 
 MODELS = []                      # main() 連線之後才決定（課程伺服器＝三個課程模型）
@@ -197,7 +199,42 @@ def check_testmode():
     return rec
 
 
-CHECKS = {"stream": check_stream, "order": check_order, "tone": check_tone, "testmode": check_testmode}
+# ---------- 5. 鬧脾氣（v10.1）----------
+def check_temper(prefix="笨蛋，", n=12):
+    """程式決定鬧脾氣之後，模型的台詞對不對得上？唱反調時動作有沒有照指令寫（程式才反得過來）？"""
+    cases = FOLLOW[:n]
+
+    def fn(m):
+        rows = []
+        for t in cases:
+            cmd = prefix + t["cmd"]
+            for kind in (IGNORE, CONTRARY):
+                res = Agent("silly", seed=_case_seed(0, "temper-" + kind, t["id"])).think(
+                    Game("eval"), cmd, tone=analyze_tone(cmd), temper=kind)
+                rows.append({"id": t["id"], "kind": kind, "say": res["say"], "emotion": res["emotion"],
+                             "format_ok": res["format_ok"], "empty": not res["actions"],
+                             "follow": follow_ok(t, res)})
+        return rows
+    data = per_model(fn)
+    print(f"\n## 5. 鬧脾氣（賣蠢人設，{len(cases)} 句，前面加「{prefix}」）\n")
+    print("| 模型 | 不理你：actions 給 [] | 唱反調：動作照指令寫 | 格式正確 | 不理你的台詞 | 唱反調的台詞 |\n|---|---|---|---|---|---|")
+    out = {}
+    for m, rows in data.items():
+        ig = [r for r in rows if r["kind"] == IGNORE]
+        co = [r for r in rows if r["kind"] == CONTRARY]
+        out[m] = {"ignore_empty": sum(r["empty"] for r in ig) / len(ig),
+                  "contrary_follow": sum(r["follow"] for r in co) / len(co),
+                  "format": sum(r["format_ok"] for r in rows) / len(rows)}
+        s = out[m]
+        ex_i = "／".join(f"「{r['say']}」" for r in ig[:2])
+        ex_c = "／".join(f"「{r['say']}」" for r in co[:2])
+        print(f"| {m} | {pct(s['ignore_empty'])} | {pct(s['contrary_follow'])} | {pct(s['format'])} | {ex_i} | {ex_c} |")
+    save("temper", {"summary": out, "rows": data})
+    return out
+
+
+CHECKS = {"stream": check_stream, "order": check_order, "tone": check_tone, "testmode": check_testmode,
+          "temper": check_temper}
 
 
 def main():
