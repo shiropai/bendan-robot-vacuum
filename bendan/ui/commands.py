@@ -4,7 +4,7 @@ from ..world.levels import CAMPAIGN, get_level, level_title
 
 HELP = """<div style='font-family:sans-serif;font-size:13px'>
 <b>斜線指令</b>：<code>/levels</code> 選關畫面｜<code>/level 3</code>、<code>/level daily</code> 換關｜<code>/next</code> 下一關｜
-<code>/reset</code> 重來｜<code>/mode serious</code>、<code>/mode silly</code> 換模式｜<code>/achievements</code> 成就｜
+<code>/reset</code> 重來｜<code>/achievements</code> 成就｜
 <code>/guard</code> 開關禁區護欄｜<code>/unlock</code> 解鎖全部關卡｜<code>q</code> 離開<br>
 <b>玩法提示</b>：說「請」「謝謝」、稱讚它 → 笨笨會撒嬌；罵它、催它、一直重複 → 它會頂嘴（只是嘴巴上，還是會做）。
 失敗只有兩種：笨笨爆炸、步數用完。「停」「回充」永遠有效。<br>
@@ -74,7 +74,7 @@ def handle_slash(session, text):
     if cmd == "reset":
         session.reset()
         return {"say": session.game.cfg["intro"], "html": "", "changed": True}
-    if cmd == "mode":
+    if cmd == "mode":                  # v10：玩家只玩賣蠢；這個留給開發測試用（不寫在 /help）
         session.agent.mode = "serious" if "serious" in arg else "silly"
         return {"say": f"切換成{'正經' if session.mode == 'serious' else '賣蠢'}模式。", "html": ""}
     if cmd in ("guard", "guardrail"):
