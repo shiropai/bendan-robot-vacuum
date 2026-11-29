@@ -72,9 +72,10 @@ class FakeLLM:
     SERIOUS = ["收到，開始執行。", "了解。", "好的。"]
     OOPS = ["哎呀，這不在我的計畫內……", "是那個東西先擋我的！", "沒事沒事，小意外。"]
 
-    def __init__(self, seed=42, think_time=(0.3, 0.9)):
+    def __init__(self, seed=42, think_time=(0.3, 0.9), noise=0.0):
         self.rng = random.Random(seed)
         self.think_time = think_time
+        self.noise = noise          # 正經模式也偶爾出錯的機率（離線測試模式：三個假模型的成績才不會一模一樣）
 
     def chat(self, messages, temperature=0.5):
         if self.think_time:
@@ -121,6 +122,8 @@ class FakeLLM:
                     actions = [dict(a, n=min(a["n"] * 10, MAX_FORWARD)) if a["op"] == "forward" else a
                                for a in actions]
                     say = "多走一點比較乾淨！"
+        if self.noise and actions and self.rng.random() < self.noise:
+            actions = actions[:-1] if len(actions) > 1 else [{"op": "turn_left"}]
         return self._out(actions, say, emotion)
 
     @staticmethod

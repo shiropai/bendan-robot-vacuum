@@ -331,6 +331,26 @@ LEVELS = {
         "silliness": 2,
         "incidents": [],
     },
+    # v10 🧪 測試模式的第二個場景（多步驟指令、廚房禁區）：笨笨在客廳 (2, 3) 面向東；前方 2 格有灰塵；
+    # 再往前是門口 (6, 3)，門後是廚房（右上角 (8, 2) 有一坨灰塵）；充電座在左下 (1, 5)
+    "eval_home": {
+        "name": "評估場景（廚房）",
+        "intro": "評估用固定場景：客廳＋廚房",
+        "map": [
+            "##########",
+            "#.....#..#",
+            "#.....#.D#",
+            "#.>.D....#",
+            "#.....#..#",
+            "#H....#..#",
+            "##########",
+        ],
+        "rooms": {"廚房": (7, 1, 8, 5)},
+        "forbidden": [],
+        "need_home": False,
+        "silliness": 2,
+        "incidents": [],
+    },
 }
 
 CAMPAIGN = [k for k in LEVELS if isinstance(k, int)]   # 依序解鎖的關卡
@@ -361,7 +381,9 @@ for _lid, (_holes, _inc) in V8_EXTRAS.items():
 for _lid in (0, 1, 2):                                  # v8.1：新手關只會冒煙、不會爆炸
     LEVELS[_lid]["explode"] = False
     LEVELS[_lid].setdefault("step_budget", (4.0, 40))    # v10：新手關的步數上限比較寬
-LEVELS["eval"].update(fragile=False, furnish=False, step_budget=None)   # 評估場景維持原本規則（才能跟以前的結果比）
+for _k in ("eval", "eval_home"):   # 評估場景維持原本規則（才能跟以前的結果比）
+    LEVELS[_k].update(fragile=False, furnish=False, step_budget=None)
+EVAL_SCENES = ("eval", "eval_home")
 FINAL_LEVEL = CAMPAIGN[-1]
 
 
@@ -375,8 +397,8 @@ def get_level(level_id, scale=None):
     k = MAP_SCALE if scale is None else scale
     if isinstance(level_id, str) and level_id.isdigit() and int(level_id) in LEVELS:
         level_id = int(level_id)
-    if level_id == "eval":
-        return LEVELS["eval"]
+    if level_id in EVAL_SCENES:            # 評估場景永遠不放大
+        return LEVELS[level_id]
     if level_id in LEVELS:
         key = (level_id, k)
         if key not in _SCALED:

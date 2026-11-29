@@ -8,6 +8,7 @@
     llm.connect()                 # 建立 client、查詢可用模型
     llm.set_model("qwen2.5:3b")   # 換模型
     with llm.using_model("llama3.1:8b"): ...   # 暫時換模型（評估用）
+    with llm.thread_model("qwen3-14b"): ...    # 只有「這個執行緒」換模型（🧪 測試模式：三個模型同時跑）
 """
 import os
 import re
@@ -19,7 +20,18 @@ from .. import config
 from .fake import FakeLLM
 
 
+_LOCAL = threading.local()       # v10：每個執行緒自己的模型（測試模式三個模型同時跑，不能共用 STATE.model）
+
+
 class LLMState:
+    @property
+    def last_format(self):
+        return getattr(_LOCAL, "last_format", None)
+
+    @last_format.setter
+    def last_format(self, value):
+        _LOCAL.last_format = value
+
     def __init__(self):
         self.client = None
         self.model = config.DEFAULT_MODEL
@@ -30,10 +42,11 @@ class LLMState:
         # structured=False 是對照組（純 Prompt）。伺服器不支援的等級會記在 bad_formats，之後直接跳過。
         self.structured = True
         self.bad_formats = set()
-        self.last_format = None         # 上一次呼叫實際用的格式："json_schema"／"json_schema_lite"／"json_object"／"plain"
+        # 上一次呼叫實際用的格式（每個執行緒各自記）："json_schema"／"json_schema_lite"／"json_object"／"plain"
         self.seed_supported = True       # 送 seed 讓抽樣可重現（vLLM、OpenAI、Ollama 都吃）
         self.available_models = []
         self.fake = FakeLLM()
+        self.fakes = {}                 # 測試模式離線時：每個模型名字一個 FakeLLM（種子不同，三條長條才不會一樣）
         self.connected = False
         self.lock = threading.Lock()
 
@@ -156,8 +169,34 @@ def using_model(name):
         STATE.model = old
 
 
+@contextmanager
+def thread_model(name, think_time="default"):
+    """只有目前這個執行緒改用 name（其他執行緒、遊戲本身不受影響）。離線時每個名字用自己的 FakeLLM。"""
+    _ensure()
+    old = getattr(_LOCAL, "model", None)
+    _LOCAL.model = name
+    if STATE.use_fake:
+        with STATE.lock:
+            if name not in STATE.fakes:
+                k = sum(map(ord, name))
+                STATE.fakes[name] = FakeLLM(seed=k, noise=0.04 + (k % 5) * 0.03)
+            if think_time != "default":
+                STATE.fakes[name].think_time = think_time
+    try:
+        yield
+    finally:
+        _LOCAL.model = old
+
+
+def current_model():
+    return getattr(_LOCAL, "model", None) or STATE.model
+
+
 def model_name():
-    return "FakeLLM(離線)" if STATE.use_fake else STATE.model
+    m = getattr(_LOCAL, "model", None)
+    if STATE.use_fake:
+        return f"FakeLLM(離線，{m})" if m else "FakeLLM(離線)"
+    return m or STATE.model
 
 
 FORMATS = ("json_schema", "json_schema_lite", "json_object", "plain")   # 由嚴到鬆；不支援就往下一個退
@@ -171,14 +210,16 @@ def chat(messages, temperature=0.5, max_tokens=300, seed=None, schema=None):
     實際用的格式記在 STATE.last_format（評估、log 用，避免不同格式的結果混在一起比較）。
     """
     _ensure()
+    model = current_model()
     if STATE.use_fake:
         STATE.last_format = "fake"
-        return STATE.fake.chat(messages, temperature)
-    if is_qwen3(STATE.model) and messages and messages[-1].get("role") == "user":
+        fake = STATE.fakes.get(model, STATE.fake) if getattr(_LOCAL, "model", None) else STATE.fake
+        return fake.chat(messages, temperature)
+    if is_qwen3(model) and messages and messages[-1].get("role") == "user":
         # Qwen3 預設會先輸出一大段 <think> 思考過程（又慢又會被 max_tokens 截斷）。實測課程伺服器：
         # chat_template_kwargs 會被代理丟掉，只有在訊息最後加 /no_think 有效（會留一個空的 <think></think>，下面剝掉）。
         messages = messages[:-1] + [dict(messages[-1], content=messages[-1]["content"] + " /no_think")]
-    kwargs = dict(model=STATE.model, messages=messages, temperature=temperature, max_tokens=max_tokens, stream=False)
+    kwargs = dict(model=model, messages=messages, temperature=temperature, max_tokens=max_tokens, stream=False)
     if seed is not None and STATE.seed_supported:
         kwargs["seed"] = int(seed)
     for fmt in _formats(schema):

@@ -24,60 +24,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bendan import config, llm  # noqa: E402
-from bendan.agent.perception import path_to_actions  # noqa: E402
+from bendan.evaluation.players import STRATEGIES, drive  # noqa: E402
 from bendan.gameplay import Progress  # noqa: E402
 from bendan.session import JsonlLogger, Session  # noqa: E402
 from bendan.world import CAMPAIGN, level_title  # noqa: E402
-from bendan.world.units import fmt_len  # noqa: E402
 
-OP_TEXT = {"turn_left": "左轉", "turn_right": "右轉", "suck": "吸"}
-
-
-def op_text(a):
-    return f"往前走{fmt_len(a['n']).replace(' ', '')}" if a["op"] == "forward" else OP_TEXT[a["op"]]
-
-
-def lazy_command(s):
-    g = s.game
-    if not g.dirt or g.low_battery:          # 有聽低電量警告的玩家
-        return "請回充電座"
-    return "請去吸最近的灰塵"
-
-
-def precise_command(s):
-    g = s.game
-    if not g.dirt or g.low_battery:          # 有聽低電量警告的玩家
-        return "請回充電座"
-    best = None
-    for d in g.dirt:
-        if g.in_forbidden(d):
-            continue
-        path = g.find_route(g.pos, g.facing, d)
-        if path and (best is None or len(path) < len(best)):
-            best = path
-    if best is None:
-        return "請回充電座"
-    ops = path_to_actions(best, g.facing) + [{"op": "suck"}]
-    ops = ops[:min(g.cfg.get("max_plan") or 8, 8)]       # 真人一句話也不會講超過 8 個動作
-    return "請" + "，".join(op_text(a) for a in ops)
-
-
-STRATEGIES = {"lazy": lazy_command, "precise": precise_command}
-
-
-def drive(session, command):
-    """一個完整回合（同 ui.run_turn，但不畫圖）。"""
-    pre = session.preprocess(command)
-    if not pre["handled"]:
-        res = session.think(command, None, pre["refuse"])
-        session.apply(command, res)
-    while session.busy():
-        session.tick()
-    while (fb := session.pop_feedback()):
-        res = session.think(fb["command"], fb)
-        session.apply(fb["command"], res, kind="feedback", depth=fb["depth"])
-        while session.busy():
-            session.tick()
+# 腳本玩家（lazy／precise）和 drive() 在 v10 搬到 bendan/evaluation/players.py（🧪 測試模式也要用）
 
 
 def play_one(level, strategy, run, logger, save_dir):

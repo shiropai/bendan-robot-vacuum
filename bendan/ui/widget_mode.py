@@ -43,6 +43,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .. import llm
+from ..evaluation import testmode
 from ..gameplay.progress import Progress
 from ..gameplay.scoring import stars_text
 from ..render import dialog_html, log_html, result_card_html, status_chips_html
@@ -191,6 +192,7 @@ body.bendan-popup-body{margin:0;overflow:hidden!important;background:#0f1d2b!imp
 .bd-panel{position:absolute!important;right:4%;top:6%;bottom:6%;width:min(560px,54%)!important;margin:0!important;z-index:4;
   overflow:auto!important;background:rgba(255,255,255,.97);border-radius:18px;padding:14px 18px!important;
   box-shadow:0 10px 30px rgba(0,0,0,.4);gap:8px;color:#222}
+.bd-panel>*{flex-shrink:0!important}   /* 內容比面板高時用捲的，不要把按鈕列擠成 0 高 */
 .bd-panel h3{margin:0 0 4px;font-size:20px}
 .bd-panel .widget-dropdown select{font-size:15px;height:36px;border-radius:10px}
 .bd-setrow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:14px}
@@ -211,6 +213,25 @@ body.bendan-popup-body{margin:0;overflow:hidden!important;background:#0f1d2b!imp
 .bd-bench .bd-bar{height:6px;background:#ff9f1c;border-radius:3px;margin-top:4px}
 .bd-bench .bd-best{background:#e7f7ea;font-weight:bold}
 .bd-benchmeta{font-size:12px;color:#666;margin:2px 0}
+/* 🧪 測試模式 */
+.bd-panel-wide{width:min(780px,66%)!important}
+.bd-testctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.bd-testctl .widget-dropdown{width:auto!important;flex:1 1 220px}
+.bd-testbtn{border-radius:999px!important;font-weight:800!important;height:36px!important}
+.bd-test{display:flex;flex-direction:column;gap:8px;color:#222}
+.bd-t-head{font-weight:800;font-size:15px}
+.bd-t-model{background:#f6f7f9;border-radius:12px;padding:8px 12px}
+.bd-t-name{display:flex;align-items:center;gap:6px;font-weight:800;font-size:14px}
+.bd-t-state{margin-left:auto;font-weight:600;color:#555;font-size:13px}
+.bd-t-dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px}
+.bd-t-bar{height:8px;background:#e4e6ea;border-radius:4px;overflow:hidden;margin:6px 0 4px}
+.bd-t-bar>div{height:100%;background:#3fa535;border-radius:4px;transition:width .4s}
+.bd-t-cur{font-size:12px;color:#666;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bd-t-err{font-size:12px;color:#c1121f}
+.bd-chart svg{width:100%;height:auto;display:block;border-radius:12px;border:1px solid #eee}
+.bd-t-btns{display:flex;gap:8px;flex-wrap:wrap}
+.bd-t-btns a.bd-cardbtn{text-decoration:none;display:inline-block}
+.bd-t-extra th,.bd-t-extra td{color:#666}
 /* ---------- 遊戲畫面：3D 佔滿，HUD 疊在上面 ---------- */
 .bd-statew{display:none!important}
 .bd-3dwrap{position:absolute!important;inset:0;margin:0!important;width:auto!important;height:auto!important}
@@ -370,6 +391,27 @@ var tries = 0;
   }
   root.__bendanMarkQuality = markQuality;
   setTimeout(markQuality, 300);
+  // 🧪 測試結果：把長條圖（SVG）畫到 canvas，存成 PNG（彈出視窗裡也能用：用元素自己的 document／window）
+  function saveChart(btn) {
+    var box = btn.closest('.bd-test'), svg = box && box.querySelector('.bd-chart svg');
+    if (!svg) return;
+    var doc = root.ownerDocument, win = doc.defaultView || window;
+    var w = +svg.getAttribute('width') || 720, h = +svg.getAttribute('height') || 400, k = 2;
+    var img = new win.Image();
+    img.onload = function () {
+      var c = doc.createElement('canvas'); c.width = w * k; c.height = h * k;
+      var g = c.getContext('2d'); g.scale(k, k); g.drawImage(img, 0, 0, w, h);
+      c.toBlob(function (blob) {
+        var a = doc.createElement('a'); a.href = win.URL.createObjectURL(blob);
+        a.download = btn.getAttribute('data-name') || 'bendan_test.png';
+        doc.body.appendChild(a); a.click();
+        setTimeout(function () { win.URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+        toast('💾 圖片下載好了。', 3000);
+      }, 'image/png');
+    };
+    img.onerror = function () { toast('存圖片失敗：可以直接在圖上按右鍵「另存圖片」。', 6000); };
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+  }
 
   root.addEventListener('keydown', function (e) {
     var i = input();
@@ -413,6 +455,7 @@ var tries = 0;
     else if (act === 'rec') { var b6 = root.__bendan3d; if (b6 && b6.toggleRec) b6.toggleRec(); else toast('🎬 3D 畫面還沒載入好，等一下再按。', 5000); }
     else if (act === 'mic') { if (micMode() !== 'whisper') mic(a); }
     else if (act === 'close-toast') { var t = q('.bd-toast'); if (t) t.style.display = 'none'; }
+    else if (act === 'save-chart') saveChart(a);
   });
 
   function popout() {
@@ -746,10 +789,20 @@ class WidgetGame:
             H("", "<h3>⚙️ 設定</h3>"), self.dd_level, self.level_info,
             H("", "<div class='bd-setrow'><span class='bd-setlabel'>🧠 笨笨的大腦</span></div>"), self.model_pick,
             H("", QUALITY_HTML), self.tb_tts])
-        self.bench_panel = W.HTML()
         self.btn_bench = self.btn_test                # 舊名字：📊 模型跑分 → 🧪 測試
-        self.test_panel = W.VBox([H("", "<h3>🧪 測試模式</h3><div class='bd-muted'>讓 AI 模型自己跑同一套題目，"
-                                         "比較照做率、任務完成率、守規則率。下面是最近一次的結果。</div>"), self.bench_panel])
+        self.test_run, self.test_shown = None, None
+        self.dd_test_scope = W.Dropdown(options=[("完整：第 0–10 關（約 5–10 分鐘）", "full"),
+                                                 ("快速：第 0–4 關（約 2–4 分鐘）", "quick")], value="full")
+        self.btn_test_run = W.Button(description="▶ 開始測試", button_style="success", tooltip="三個模型同時在背景跑同一套題目")
+        self.btn_test_stop = W.Button(description="⏹ 停止", tooltip="做完手上這一題就停", disabled=True)
+        self.dd_test_hist = W.Dropdown(options=[], description="📂 紀錄", style={"description_width": "52px"},
+                                       layout=W.Layout(width="100%"))
+        self.bench_panel = W.HTML()                   # 進度或結果（舊名字沿用）
+        models = "、".join(testmode.label_of(m) for m in testmode.default_models())
+        self.test_panel = W.VBox([
+            H("", "<h3>🧪 測試模式</h3><div class='bd-muted'>讓 AI 模型自己跑同一套題目（純能力：正經人設、沒有恍神、"
+                  f"沒有突發事件、護欄關閉），比較照做率、任務完成率、守規則率。模型：{html.escape(models)}。</div>"),
+            W.HBox([self.dd_test_scope, self.btn_test_run, self.btn_test_stop]), self.dd_test_hist, self.bench_panel])
         menucol = W.VBox([self.btn_play, self.btn_test, self.btn_settings, self.btn_quit])
         self.title_screen = W.Box([self.cover, menucol, self.settings_panel, self.test_panel])
         # ---- 遊戲畫面 ----
@@ -781,6 +834,8 @@ class WidgetGame:
         for w, cls in ((self.cmd, "bendan-cmd"), (self.audio_in, "bendan-audio"), (self.act_in, "bendan-act"),
                        (self.btn_send, "bendan-send"), (self.btn_stop, "bendan-stop"), (inputbar, "bd-inputbar"),
                        (menucol, "bd-menucol"), (self.settings_panel, "bd-panel"), (self.test_panel, "bd-panel"),
+                       (self.test_panel, "bd-panel-wide"), (self.test_panel.children[1], "bd-testctl"),
+                       (self.btn_test_run, "bd-testbtn"), (self.btn_test_stop, "bd-testbtn"),
                        (self.title_screen, "bd-titlescreen"), (self.game_screen, "bd-gamescreen"),
                        (self.stage, "bendan-stage")):
             w.add_class(cls)
@@ -795,6 +850,9 @@ class WidgetGame:
         self.btn_play.on_click(self._on_start)
         self.btn_test.observe(self._on_test, names="value")
         self.btn_settings.observe(self._on_settings, names="value")
+        self.btn_test_run.on_click(self._on_test_run)
+        self.btn_test_stop.on_click(lambda _: self.test_run and self.test_run.stop())
+        self.dd_test_hist.observe(self._on_test_hist, names="value")
         self.btn_quit.on_click(lambda _: self.quit())
         self.model_pick.observe(self._on_model, names="value")
         self.tb_tts.observe(self._on_tts, names="value")
@@ -1012,9 +1070,55 @@ class WidgetGame:
     def _on_test(self, change):
         if change["new"]:
             self.btn_settings.value = False
-            from ..evaluation.benchmark import bench_html
-            self.bench_panel.value = bench_html()
+            if self.test_run is None:
+                self._refresh_test_hist()
+                self._show_test_record(self.dd_test_hist.value)
         self.test_panel.layout.display = "flex" if change["new"] else "none"
+
+    # ---------- 🧪 測試模式 ----------
+    def _refresh_test_hist(self, select=None):
+        recs = testmode.list_records()
+        self._filling = True
+        try:
+            self.dd_test_hist.options = [(label, rid) for rid, label in recs] or [("（還沒有紀錄）", None)]
+            self.dd_test_hist.value = select if select else (recs[0][0] if recs else None)
+        finally:
+            self._filling = False
+
+    def _show_test_record(self, rec_id):
+        rec = testmode.load_record(rec_id) if rec_id else None
+        self.test_shown = rec_id
+        self.bench_panel.value = testmode.result_html(rec)
+
+    def _on_test_hist(self, change):
+        if self._filling or self.test_run is not None:
+            return
+        self._show_test_record(change["new"])
+
+    def _on_test_run(self, _=None):
+        if self.test_run is not None:
+            return
+        levels = testmode.FULL_LEVELS if self.dd_test_scope.value == "full" else testmode.QUICK_LEVELS
+        self.test_run = testmode.TestRun(levels=levels).start()
+        self.btn_test_run.disabled, self.btn_test_stop.disabled = True, False
+        self.dd_test_scope.disabled = self.dd_test_hist.disabled = True
+        self.bench_panel.value = testmode.progress_html(self.test_run.snapshot())
+
+    def _test_tick(self):
+        """背景迴圈每一圈呼叫：更新進度；跑完就換成結果、存紀錄。"""
+        run = self.test_run
+        if run is None:
+            return
+        if run.done and run.record is not None:
+            self._refresh_test_hist(select=run.record["id"] if run.path else None)
+            self.bench_panel.value = testmode.result_html(run.record)
+            self.btn_test_run.disabled, self.btn_test_stop.disabled = False, True
+            self.dd_test_scope.disabled = self.dd_test_hist.disabled = False
+            self.test_run = None                      # 最後才清掉：_on_test_hist 看到 None 才會換顯示的紀錄
+            return
+        value = testmode.progress_html(run.snapshot())
+        if self.bench_panel.value != value:
+            self.bench_panel.value = value
 
     def _show_title(self, on):
         self.on_title = on
@@ -1150,6 +1254,7 @@ class WidgetGame:
                     self.dirty = True
                 was_over = over
                 self._render()
+                self._test_tick()
             except Exception as exc:   # noqa: BLE001
                 self.side.value = f"<pre>背景迴圈錯誤：{html.escape(repr(exc))}</pre>"
             time.sleep(self.tick_s)
@@ -1186,6 +1291,8 @@ class WidgetGame:
             self.result.layout.display = show
 
     def quit(self):
+        if self.test_run is not None:
+            self.test_run.stop()
         self.alive.clear()
         self.closed = True
         for w in self._controls:

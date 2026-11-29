@@ -64,8 +64,8 @@ def test_title_screen_has_model_picker_and_bench_button(progress):
     try:
         assert ui.model_pick in ui.settings_panel.children and ui.bench_panel in ui.test_panel.children
         assert ui.model_pick.disabled                      # 離線 FakeLLM：只有一個「大腦」，不能切
-        ui.btn_test.value = True                           # 🧪 測試：看最近一次的跑分
-        assert ui.test_panel.layout.display == "flex" and "跑分" in ui.bench_panel.value
+        ui.btn_test.value = True                           # 🧪 測試：看最近一次的紀錄（還沒有就提示怎麼開始）
+        assert ui.test_panel.layout.display == "flex" and "開始測試" in ui.bench_panel.value
         ui.btn_settings.value = True                       # 兩個面板一次只開一個
         assert ui.test_panel.layout.display == "none" and not ui.btn_test.value
         ui.btn_settings.value = False
