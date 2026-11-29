@@ -125,7 +125,11 @@ def test_achievements():
     stats["tones"] = Counter({"罵人": 1})
     assert "talkback" in {a["id"] for a in check_achievements(stats, Counter())}
     from bendan.gameplay.achievements import BY_ID
-    assert not {"coaxer", "combo3", "bp_max", "dead_battery", "rebel"} & set(BY_ID)
+    assert not {"coaxer", "combo3", "bp_max", "dead_battery"} & set(BY_ID)
+    assert BY_ID["rebel"]["name"] == "叛逆期"              # v10.1：改成「罵到它鬧脾氣」
+    assert "rebel" not in got
+    stats["events"] = Counter(sulk=1)
+    assert "rebel" in {a["id"] for a in check_achievements(stats, Counter())}
     assert "first_clear" not in {a["id"] for a in check_achievements(stats, Counter(), already={"first_clear"})}
 
 

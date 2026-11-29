@@ -25,7 +25,7 @@ def test_stop_is_local(session_factory):
 
 
 def test_insults_get_talkback_not_refusal(session_factory):
-    """v10：沒有心情值，罵它不會拒絕做事，只會在 Prompt 加上「要回嘴」（台詞），也不顯示心情數字。"""
+    """v10：沒有心情值，罵它會在 Prompt 加上「要回嘴」，也不顯示心情數字（v10.1 照不照做另外由 Temper 決定，見 test_temper.py）。"""
     s = session_factory(1, "silly")
     for _ in range(4):
         events = drive(s, "笨蛋 白痴 快點左轉")

@@ -26,6 +26,8 @@ ACHIEVEMENTS = [
      "check": lambda s, t: s["events"]["smeared"] >= 1},
     {"id": "talkback", "icon": "🗯️", "name": "嘴砲對決", "desc": "罵了笨笨，被它嗆回來",
      "check": lambda s, t: s["tones"]["罵人"] >= 1},
+    {"id": "rebel", "icon": "🙃", "name": "叛逆期", "desc": "把笨笨罵到鬧脾氣（不理你或唱反調）",
+     "check": lambda s, t: s["events"]["sulk"] + s["events"]["contrary"] >= 1},
     {"id": "daily", "icon": "📅", "name": "每日挑戰者", "desc": "通關「今日挑戰」",
      "check": lambda s, t: s["result"]["cleared"] and s["level_id"] == "daily"},
     {"id": "mother_in_law", "icon": "👵", "name": "婆婆滿意", "desc": "通關第 6 關「婆婆十分鐘後到」",

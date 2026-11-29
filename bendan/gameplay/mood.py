@@ -1,9 +1,12 @@
 """語氣分析（靈感：《教妹妹開車》——語氣太兇，對方會頂嘴）。
 
-v10：拿掉心情值。玩家「怎麼說」只影響笨笨**怎麼回話**，不影響分數、恍神率，也不會拒絕做事：
+v10：拿掉心情值。玩家「怎麼說」不影響分數、恍神率：
 - 罵它「笨蛋」→ 一定先回嘴一句；一直催「快點」、連打驚嘆號 → 帶點委屈或酸你一句
 - 說「請」「謝謝」、稱讚、道歉 → 語氣輕快、撒嬌
-每句指令只看「這一句」的語氣（`tone_prompt`），不會累積，畫面上也不顯示任何數字。
+- （v10.1）罵它之後，它**不一定照做**，像真人一樣（`Temper`）：大多數時候嘴硬但照做，
+  有時「假裝沒聽到」（繼續原本在做的事），有時「唱反調」（左右顛倒、掉頭、原地轉圈抗議）。
+  一直罵會越來越容易鬧脾氣，好好說話會慢慢消氣，道歉或稱讚馬上氣消。
+  照不照做是**程式**擲骰決定的（固定 seed 可重現），LLM 只負責把台詞演出來。畫面上不顯示任何數字。
 
 語氣分析刻意用「規則式」而不是 LLM：結果穩定、可重現、沒有額外延遲。
 `Mood` 類別只留給評估的「心情實驗」（`evaluation.run_mood_eval`），遊戲本身不再使用。
@@ -57,8 +60,10 @@ PROMPTS = {
 }
 
 
-def tone_prompt(tone):
-    """【主人的語氣】那一段（v10）：只看主人「這一句」的語氣；沒有語氣標籤回傳空字串。"""
+def tone_prompt(tone, act_anyway=True):
+    """【主人的語氣】那一段（v10）：只看主人「這一句」的語氣；沒有語氣標籤回傳空字串。
+
+    act_anyway=False：這句笨笨決定鬧脾氣（`Temper`），不加「actions 照做」那句（改由【你的決定】說明）。"""
     if tone is None or not tone.tags:
         return ""
     lines = [text for tag, text in TONE_LINES if tag in tone.tags]
@@ -66,7 +71,78 @@ def tone_prompt(tone):
         lines.append(SWEET_LINE.format(tags="、".join(tone.tags)))
     if not lines:
         return ""
-    return "".join(lines) + ACT_ANYWAY
+    return "".join(lines) + (ACT_ANYWAY if act_anyway else "")
+
+
+# ---------- v10.1 笨笨的脾氣：罵它之後照不照做（程式決定、LLM 演出）----------
+TEMPER_WEIGHT = {"罵人": 2, "催促": 1, "大吼": 1, "一直重複": 1}   # 這句話讓它多氣幾分
+GRUDGE_MAX = 6
+TEMPER_CAP = 0.7            # 再怎麼罵，也還有三成會照做（不然這關玩不下去）
+COMPLY, IGNORE, CONTRARY = "comply", "ignore", "contrary"
+
+TEMPER_TEXT = {
+    IGNORE: ("【你的決定】你被主人兇到不想理他，這次決定「假裝沒聽到」：actions 必須是 []（你原本在做的事會繼續做）。"
+             "say 用一句話嘔氣（30 字以內），站在掃地機器人的立場，可以暗示主人好好說話或道歉你才理他。"
+             "不要重複主人的指令內容。emotion 用「生氣」或「委屈」。"
+             "say 範例：「哼，我沒聽到。」「兇屁喔，我繼續掃我的。」「你再罵一次試試看。」"),
+    CONTRARY: ("【你的決定】你被主人兇得很不爽，這次決定「唱反調」：actions 照主人的指令寫就好（程式會幫你反著做），"
+               "say 要嘴硬、說你偏要跟主人反著來（30 字以內）。emotion 用「生氣」或「得意」。"
+               "say 範例：「叫我左轉？我偏要右轉！」「你兇我，我就往反方向走。」「我就是要轉圈圈，怎樣？」"),
+}
+TEMPER_EVENT = {
+    IGNORE: "😤 笨笨在鬧脾氣，假裝沒聽到這句（原本在做的事繼續做）。好好說、道歉或誇它一下會比較聽話。",
+    CONTRARY: "🙃 笨笨在唱反調：{how}。好好說、道歉或誇它一下會比較聽話。",
+}
+TEMPER_FLAG = {IGNORE: "😤 不理你", CONTRARY: "🙃 唱反調"}
+
+_SWAP = {"turn_left": "turn_right", "turn_right": "turn_left", "vacuum_on": "vacuum_off", "vacuum_off": "vacuum_on"}
+
+
+class Temper:
+    """笨笨的脾氣（v10.1）。不顯示數字，只決定「這句照不照做」。
+
+    grudge＝最近被兇了多少（0–6）：罵人 +2、催促／大吼／一直重複 +1；平常說話每句 -1；道歉、稱讚、說「請」直接歸零。
+    這句有兇它：鬧脾氣機率 = 0.1 + 0.1 × grudge（最多 0.7）→ 罵一次約 3 成，連罵兩次約 5 成。
+    這句沒兇它但還在氣頭上（grudge ≥ 3）：還是有一點機率不理你（氣還沒消）。新手關機率減半。
+    鬧脾氣時一半「假裝沒聽到」、一半「唱反調」。
+    """
+
+    def __init__(self):
+        self.grudge = 0
+        self.counts = {IGNORE: 0, CONTRARY: 0}
+
+    def chance(self, hit):
+        if hit:
+            return min(TEMPER_CAP, 0.1 + 0.1 * self.grudge)
+        return max(0.0, 0.1 * (self.grudge - 2))
+
+    def decide(self, tone, rng, gentle=False):
+        """每句玩家指令呼叫一次（回饋回合、「停」「回充」不算）。回傳 COMPLY／IGNORE／CONTRARY。"""
+        tags = set(tone.tags) if tone is not None else set()
+        if tone is not None and (tone.coaxing or "道歉" in tags):
+            self.grudge = 0
+            return COMPLY
+        hit = sum(TEMPER_WEIGHT.get(t, 0) for t in tags)
+        self.grudge = min(GRUDGE_MAX, self.grudge + hit) if hit else max(0, self.grudge - 1)
+        p = self.chance(hit) * (0.5 if gentle else 1.0)
+        if p <= 0 or rng.random() >= p:
+            return COMPLY
+        choice = rng.choice([IGNORE, CONTRARY])
+        self.counts[choice] += 1
+        return choice
+
+
+def contrary_actions(actions, rng):
+    """唱反調：把主人要的動作反過來做。回傳 (新的動作, 給玩家看的說明)。
+
+    有轉彎或開關吸塵 → 左右顛倒、開關顛倒；只有往前走 → 先掉頭再走；什麼都沒有 → 原地轉一圈抗議。"""
+    actions = list(actions)
+    if any(a["op"] in _SWAP for a in actions):
+        return [dict(a, op=_SWAP.get(a["op"], a["op"])) for a in actions], "你說左它偏往右（開關也反著來）"
+    if any(a["op"] in ("forward", "drive") for a in actions):
+        return [{"op": "turn_left"}, {"op": "turn_left"}] + actions, "掉頭往反方向走"
+    spin = "turn_left" if rng.random() < 0.5 else "turn_right"
+    return [{"op": spin}] * 4, "原地轉一圈抗議"
 
 
 @dataclass

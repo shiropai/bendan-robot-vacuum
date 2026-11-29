@@ -27,7 +27,8 @@ from pathlib import Path
 from . import config, llm
 from .world.units import fmt_len
 from .agent import Agent, Memory, actions_to_text, guard_forbidden, update_rules_from_text
-from .gameplay import IncidentDirector, Progress, Scoreboard, analyze_tone, check_achievements, stars_text
+from .gameplay import IncidentDirector, Progress, Scoreboard, Temper, analyze_tone, check_achievements, stars_text
+from .gameplay.mood import COMPLY, CONTRARY, IGNORE, TEMPER_EVENT, TEMPER_FLAG, contrary_actions
 from .gameplay.quirks import limit_plan, maybe_quirk, quirk_chance
 from .world import INTERRUPT_EVENTS, QUIET_EVENTS, E, Game
 from .world.constants import MOVE_OPS
@@ -124,6 +125,9 @@ class Session:
             self.n_commands = 0
             self.last_command = None
             self.last_tone = None
+            self.temper = Temper()          # v10.1：罵它之後照不照做（程式決定；不顯示數字）
+            self.temper_rng = random.Random(f"temper-{self.seed}") if self.seed is not None else random.Random()
+            self.last_temper = COMPLY
             self.last_source = "text"       # "text"＝打字、"voice"＝語音（指令紀錄會標 🎤）
             self.result = None             # 關卡結算（結束後才有）
             self.new_achievements = []
@@ -238,6 +242,9 @@ class Session:
             events += self._command_cost()
             if self.game.over:
                 return {"handled": True, "say": "……想太久了。", "events": events, "refuse": False}
+            # v10.1：這句照不照做由程式先決定（「停」「回充」上面已經處理，永遠照做）
+            self.last_temper = (self.temper.decide(tone, self.temper_rng, gentle=not self.game.can_explode)
+                                if (self.gameplay and self.agent.mode == "silly") else COMPLY)
         return {"handled": False, "say": "", "events": events, "refuse": False}
 
     def _command_cost(self):
@@ -283,15 +290,24 @@ class Session:
         """on_say：串流時 say 一出來就先呼叫（遊戲視窗用來「先講話再動」）。"""
         events = feedback["events"] if feedback else None
         # 語氣只在「玩家剛說的那一句」有用（回饋回合不帶）；正經模式、評估（gameplay=False）不帶
-        tone = self.last_tone if (self.gameplay and feedback is None and command == self.last_command) else None
-        return self.agent.think(self.game, command, feedback_events=events, lock=self.lock, tone=tone,
-                                refuse=refuse and feedback is None, on_say=on_say)
+        fresh = self.gameplay and feedback is None and command == self.last_command
+        tone = self.last_tone if fresh else None
+        temper = self.last_temper if (fresh and self.last_temper != COMPLY) else None
+        res = self.agent.think(self.game, command, feedback_events=events, lock=self.lock, tone=tone,
+                               refuse=refuse and feedback is None, on_say=on_say, temper=temper)
+        if temper:
+            res["temper"] = temper
+        return res
 
     # ---- 3) 套用計畫 ----
     def apply(self, command, result, kind="command", depth=0):
         with self.lock:
             if self.game.over:
                 return []
+            temper = (result.get("temper") if (kind == "command" and not result.get("refused")
+                                               and not result.get("dazed")) else None)
+            if temper == IGNORE:
+                return self._sulk(command, result)
             if self.current:
                 self._finish(replaced=True)
             if result.get("emotion"):
@@ -306,7 +322,12 @@ class Session:
                 if fixed != result.get("actions"):
                     result = dict(result, actions=fixed)
             llm_actions = result.get("actions", [])
-            if (self.gameplay and kind in ("command", "feedback")
+            if temper == CONTRARY:                    # v10.1 唱反調：程式把主人要的動作反過來做
+                acts, how = contrary_actions(llm_actions, self.temper_rng)
+                result = dict(result, actions=acts, llm_actions=llm_actions, contrary=how)
+                extra.append(E("contrary", TEMPER_EVENT[CONTRARY].format(how=how), how=how))
+                flags.append(TEMPER_FLAG[CONTRARY])
+            elif (self.gameplay and kind in ("command", "feedback")
                     and not result.get("refused") and not result.get("dazed")):
                 acts, ev = limit_plan(llm_actions, self.game.cfg.get("max_plan"))      # 記性差
                 if ev:
@@ -348,6 +369,27 @@ class Session:
             if self.current is not None and not self.game.queue:
                 self._finish()
             return out
+
+    def _sulk(self, command, result):
+        """v10.1「假裝沒聽到」：不換計畫（原本在做的事繼續做），只講一句嘔氣的話。在 lock 裡呼叫。"""
+        if result.get("emotion"):
+            self.emotion = result["emotion"]
+        say = result.get("say") or "哼。"
+        self.quotes.append({"say": say, "emotion": result.get("emotion"), "command": command, "refused": True,
+                            "insulted": bool(self.last_tone and "罵人" in self.last_tone.tags), "kind": "command"})
+        ev = E("sulk", TEMPER_EVENT[IGNORE])
+        entry = self._new_entry(command, "command", say, [], [TEMPER_FLAG[IGNORE]],
+                                voice=self.last_source == "voice")
+        entry.update(plan="（假裝沒聽到）", done=True, result=[{"type": ev["type"], "msg": ev["msg"]}])
+        cur, self.current = self.current, None      # 事件不算在上一句指令頭上，上一句也不算被打斷
+        out = self._absorb([ev])
+        self.current = cur
+        self._log({"kind": "sulk", "depth": 0, "command": command, "raw_outputs": result.get("raws", []),
+                   "format_ok": result.get("format_ok"), "parse_ok": result.get("ok"), "say": say,
+                   "llm_actions": result.get("actions", []), "actions": [], "emotion": result.get("emotion"),
+                   "latency_s": round(result.get("latency", 0.0), 3), "temper": IGNORE, "events": ["sulk"]})
+        self.agent.memory.remember_turn(f"{command}（你鬧脾氣假裝沒聽到）", [], [ev])
+        return out
 
     # ---- 4) 每個 tick 執行一步 ----
     def tick(self):
@@ -418,6 +460,7 @@ class Session:
             "forbidden_violation": "entered_forbidden" in types,
             "quirk": r.get("quirk"), "forgot": r.get("forgot", False), "llm_actions": r.get("llm_actions"),
             "flavor": r.get("flavor"), "temperature": r.get("temperature"), "format": r.get("format"),
+            "temper": r.get("temper"), "contrary": r.get("contrary"),
         })
         entry = cur.get("entry")
         if entry is not None:

@@ -68,6 +68,7 @@ class FakeLLM:
     HAPPY = ["主人最好了～馬上去！", "嘿嘿，交給我！", "今天心情超好，地板會亮到反光！"]
     GRUMPY = ["……做就做嘛，兇什麼。", "哼，好啦。", "你剛剛那樣講我很受傷欸。"]
     REFUSE = ["哼！你說「請」我才要做。", "我不要。除非你跟我道歉。", "罷工中，請稍後再試。", "你剛剛罵我，我現在不想動。"]
+    CONTRARY = ["叫我左我偏要右！", "你兇我，我就反著來。", "哼，我想怎麼走就怎麼走。"]
     SWEET = ["嘿嘿，被誇了～", "好啦原諒你了！", "主人人真好 >///<"]
     SERIOUS = ["收到，開始執行。", "了解。", "好的。"]
     OOPS = ["哎呀，這不在我的計畫內……", "是那個東西先擋我的！", "沒事沒事，小意外。"]
@@ -104,7 +105,8 @@ class FakeLLM:
 
         if "【執行結果】" in last:
             return self._out([], self.rng.choice(self.OOPS), "委屈")
-        if "【你的決定】" in first:
+        contrary = "唱反調" in first.split("【世界狀態】")[0]   # v10.1：動作照寫，程式會反著做
+        if "【你的決定】" in first and not contrary:
             return self._out([], self.rng.choice(self.REFUSE), "生氣")
 
         m = re.search(r"【主人指令】\s*(.+)", first, re.S)
@@ -116,6 +118,8 @@ class FakeLLM:
         else:
             pool, emotion = self.SERIOUS, "普通"
         say = self.rng.choice(pool)
+        if contrary:
+            return self._out(actions, self.rng.choice(self.CONTRARY), "生氣")
         if not actions and re.search(r"棒|乖|厲害|對不起|抱歉|謝謝|愛你", cmd):
             return self._out([], self.rng.choice(self.SWEET) if silly else "謝謝主人。", "開心")
 

@@ -11,7 +11,7 @@ from .flavor import level_flavor, pick_flavor
 from .memory import Memory, events_to_text
 from .parsing import REPLY_SCHEMA, early_say, parse_reply
 from .perception import describe_world
-from ..gameplay.mood import tone_prompt
+from ..gameplay.mood import TEMPER_TEXT, tone_prompt
 from .prompts import (ACTION_SPEC, FEEDBACK_TEXT, PERSONA_SERIOUS, PERSONA_SILLY, REFUSE_TEXT,
                       SILLY_STRENGTH)
 
@@ -46,14 +46,17 @@ class Agent:
             persona = PERSONA_SILLY + SILLY_STRENGTH[self.effective_silliness(game, mood)]
         return persona + "\n\n" + ACTION_SPEC
 
-    def build_messages(self, game, command, feedback_events=None, mood=None, refuse=False, tone=None):
-        """tone（v10 遊戲用）：主人這一句的語氣 → 【主人的語氣】；mood（只剩評估的心情實驗用）→ 【你的心情】。"""
+    def build_messages(self, game, command, feedback_events=None, mood=None, refuse=False, tone=None, temper=None):
+        """tone（v10 遊戲用）：主人這一句的語氣 → 【主人的語氣】；mood（只剩評估的心情實驗用）→ 【你的心情】。
+
+        temper（v10.1）：程式已經決定這句要鬧脾氣（"ignore"／"contrary"）→ 加【你的決定】，讓台詞對得上。"""
+        temper = temper if (temper in TEMPER_TEXT and self.mode == "silly" and feedback_events is None) else None
         hints = self.route_hints and game.cfg.get("route_hints", True)   # 進階關卡：導航壞了，要玩家指路
         world = describe_world(game, hints=hints, vision=game.cfg.get("vision"))
         mem = self.memory.to_text(game)
         mood_txt = (f"\n\n【你的心情】{mood.prompt_text(react=feedback_events is None)}"
                     if (mood is not None and self.mode == "silly") else "")
-        if tone is not None and self.mode == "silly" and feedback_events is None and (ttxt := tone_prompt(tone)):
+        if tone is not None and self.mode == "silly" and feedback_events is None and (ttxt := tone_prompt(tone, act_anyway=temper is None)):
             mood_txt += f"\n\n【主人的語氣】{ttxt}"
         self.last_flavor = None
         if self.flavor and self.mode == "silly":
@@ -63,15 +66,20 @@ class Agent:
             user = f"【世界狀態】\n{world}\n\n【記憶】\n{mem}{mood_txt}\n\n【主人指令】\n{command}"
             if refuse:
                 user = REFUSE_TEXT + "\n\n" + user
+            elif temper:
+                user = TEMPER_TEXT[temper] + "\n\n" + user
         else:
             user = (f"【執行結果】你剛剛為了主人的指令「{command}」執行動作，結果：{events_to_text(feedback_events)}\n\n"
                     f"【世界狀態】\n{world}\n\n【記憶】\n{mem}{mood_txt}\n\n" + FEEDBACK_TEXT)
         return [{"role": "system", "content": self.system_prompt(game, mood)}, {"role": "user", "content": user}]
 
-    def think(self, game, command, feedback_events=None, lock=None, mood=None, refuse=False, tone=None, on_say=None):
-        """on_say（v10）：模型的 say 一產生完就先呼叫 on_say(say)（串流；動作還在路上）。之後照常回傳整個結果。"""
+    def think(self, game, command, feedback_events=None, lock=None, mood=None, refuse=False, tone=None, on_say=None,
+              temper=None):
+        """on_say（v10）：模型的 say 一產生完就先呼叫 on_say(say)（串流；動作還在路上）。之後照常回傳整個結果。
+
+        temper（v10.1）：只影響 Prompt；動作要怎麼改（不理你／唱反調）由 Session.apply 決定。"""
         with (lock or nullcontext()):          # 讀取世界狀態時上鎖（背景執行緒安全）
-            messages = self.build_messages(game, command, feedback_events, mood, refuse, tone=tone)
+            messages = self.build_messages(game, command, feedback_events, mood, refuse, tone=tone, temper=temper)
         temperature = 0.2 if self.mode == "serious" else (level_flavor(game)["temperature"] if self.flavor else 0.8)
         result = {"command": command, "mode": self.mode, "raws": [], "errors": [],
                   "format_ok": False, "retried": False, "ok": False, "dazed": False,
