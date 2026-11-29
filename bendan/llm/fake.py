@@ -105,7 +105,7 @@ class FakeLLM:
 
         if "【執行結果】" in last:
             return self._out([], self.rng.choice(self.OOPS), "委屈")
-        contrary = "唱反調" in first.split("【世界狀態】")[0]   # v10.1：動作照寫，程式會反著做
+        contrary = "唱反調" in first.split("【世界狀態】")[0]   # v10.1：動作程式算好了，只要嘴硬
         if "【你的決定】" in first and not contrary:
             return self._out([], self.rng.choice(self.REFUSE), "生氣")
 
@@ -119,7 +119,7 @@ class FakeLLM:
             pool, emotion = self.SERIOUS, "普通"
         say = self.rng.choice(pool)
         if contrary:
-            return self._out(actions, self.rng.choice(self.CONTRARY), "生氣")
+            return self._out([], self.rng.choice(self.CONTRARY), "生氣")
         if not actions and re.search(r"棒|乖|厲害|對不起|抱歉|謝謝|愛你", cmd):
             return self._out([], self.rng.choice(self.SWEET) if silly else "謝謝主人。", "開心")
 

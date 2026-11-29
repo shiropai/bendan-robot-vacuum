@@ -85,8 +85,10 @@ TEMPER_TEXT = {
              "say 用一句話嘔氣（30 字以內），站在掃地機器人的立場，可以暗示主人好好說話或道歉你才理他。"
              "不要重複主人的指令內容。emotion 用「生氣」或「委屈」。"
              "say 範例：「哼，我沒聽到。」「兇屁喔，我繼續掃我的。」「你再罵一次試試看。」"),
-    CONTRARY: ("【你的決定】你被主人兇得很不爽，這次決定「唱反調」：actions 照主人的指令寫就好（程式會幫你反著做），"
-               "say 要嘴硬、說你偏要跟主人反著來（30 字以內）。emotion 用「生氣」或「得意」。"
+    # 實測（課程伺服器）：叫模型「動作照寫、程式反過來」，三個模型八成以上自己就先反過來了 → 反兩次又變成照做。
+    # 所以唱反調的動作由程式先算好（{how}），模型只要演台詞、actions 給 []。
+    CONTRARY: ("【你的決定】你被主人兇得很不爽，這次決定「唱反調」：你會{how}（程式會幫你做，actions 必須是 []）。"
+               "say 要嘴硬、說你偏要這樣做（30 字以內），要跟你真的會做的事對得上。emotion 用「生氣」或「得意」。"
                "say 範例：「叫我左轉？我偏要右轉！」「你兇我，我就往反方向走。」「我就是要轉圈圈，怎樣？」"),
 }
 TEMPER_EVENT = {
@@ -133,12 +135,12 @@ class Temper:
 
 
 def contrary_actions(actions, rng):
-    """唱反調：把主人要的動作反過來做。回傳 (新的動作, 給玩家看的說明)。
+    """唱反調：把主人要的動作（程式用規則解析的，不是模型給的）反過來做。回傳 (新的動作, 說明)。
 
     有轉彎或開關吸塵 → 左右顛倒、開關顛倒；只有往前走 → 先掉頭再走；什麼都沒有 → 原地轉一圈抗議。"""
     actions = list(actions)
     if any(a["op"] in _SWAP for a in actions):
-        return [dict(a, op=_SWAP.get(a["op"], a["op"])) for a in actions], "你說左它偏往右（開關也反著來）"
+        return [dict(a, op=_SWAP.get(a["op"], a["op"])) for a in actions], "把左右反過來做"
     if any(a["op"] in ("forward", "drive") for a in actions):
         return [{"op": "turn_left"}, {"op": "turn_left"}] + actions, "掉頭往反方向走"
     spin = "turn_left" if rng.random() < 0.5 else "turn_right"

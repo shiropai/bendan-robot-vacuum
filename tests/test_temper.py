@@ -73,8 +73,9 @@ def test_temper_prompt_replaces_act_anyway():
     calm = agent.build_messages(g, "笨蛋 左轉", tone=tone)[1]["content"]
     assert ACT_ANYWAY in calm and "【你的決定】" not in calm
     for kind in (IGNORE, CONTRARY):
-        user = agent.build_messages(g, "笨蛋 左轉", tone=tone, temper=kind)[1]["content"]
-        assert user.startswith(TEMPER_TEXT[kind]) and ACT_ANYWAY not in user and "回嘴" in user
+        user = agent.build_messages(g, "笨蛋 左轉", tone=tone, temper=kind, temper_how="原地轉一圈抗議")[1]["content"]
+        assert user.startswith(TEMPER_TEXT[kind].format(how="原地轉一圈抗議")) and ACT_ANYWAY not in user
+        assert "回嘴" in user and ("原地轉一圈抗議" in user) == (kind == CONTRARY)
     serious = Agent("serious").build_messages(g, "笨蛋 左轉", tone=tone, temper=IGNORE)[1]["content"]
     assert "【你的決定】" not in serious
     fb = agent.build_messages(g, "笨蛋 左轉", feedback_events=[{"type": "moved", "msg": "走了"}], temper=IGNORE)
@@ -105,7 +106,14 @@ def test_contrary_turns_the_other_way(session_factory):
     s = session_factory(1, "silly", feedback_rounds=0)
     facing = s.game.facing
     _force(s, CONTRARY)
-    events = drive(s, "笨蛋 左轉")
+    pre = s.preprocess("笨蛋 左轉")
+    assert s.last_contrary == ([{"op": "turn_right"}], "把左右反過來做")
+    res = s.think("笨蛋 左轉", None, pre["refuse"])
+    assert res["contrary_plan"][0] == [{"op": "turn_right"}]
+    res["actions"] = [{"op": "turn_right"}]                 # 模型自己先反過來也沒關係：用程式算好的
+    events = s.apply("笨蛋 左轉", res)
+    while s.busy():
+        events += s.tick()
     assert any(e["type"] == "contrary" for e in events)
     assert s.game.facing == (facing + 1) % 4                                  # 叫它左轉，它右轉
     assert "🙃 唱反調" in s.history[-1]["flags"]

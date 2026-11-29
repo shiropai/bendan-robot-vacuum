@@ -29,6 +29,7 @@ from .world.units import fmt_len
 from .agent import Agent, Memory, actions_to_text, guard_forbidden, update_rules_from_text
 from .gameplay import IncidentDirector, Progress, Scoreboard, Temper, analyze_tone, check_achievements, stars_text
 from .gameplay.mood import COMPLY, CONTRARY, IGNORE, TEMPER_EVENT, TEMPER_FLAG, contrary_actions
+from .llm.fake import parse_simple_command
 from .gameplay.quirks import limit_plan, maybe_quirk, quirk_chance
 from .world import INTERRUPT_EVENTS, QUIET_EVENTS, E, Game
 from .world.constants import MOVE_OPS
@@ -128,6 +129,7 @@ class Session:
             self.temper = Temper()          # v10.1：罵它之後照不照做（程式決定；不顯示數字）
             self.temper_rng = random.Random(f"temper-{self.seed}") if self.seed is not None else random.Random()
             self.last_temper = COMPLY
+            self.last_contrary = None       # 唱反調時程式先算好的 (動作, 說明)
             self.last_source = "text"       # "text"＝打字、"voice"＝語音（指令紀錄會標 🎤）
             self.result = None             # 關卡結算（結束後才有）
             self.new_achievements = []
@@ -245,6 +247,9 @@ class Session:
             # v10.1：這句照不照做由程式先決定（「停」「回充」上面已經處理，永遠照做）
             self.last_temper = (self.temper.decide(tone, self.temper_rng, gentle=not self.game.can_explode)
                                 if (self.gameplay and self.agent.mode == "silly") else COMPLY)
+            # 唱反調：程式用規則解析主人要什麼、先算好反過來的動作（不靠模型：實測模型自己會先反一次）
+            self.last_contrary = (contrary_actions(parse_simple_command(command), self.temper_rng)
+                                  if self.last_temper == CONTRARY else None)
         return {"handled": False, "say": "", "events": events, "refuse": False}
 
     def _command_cost(self):
@@ -293,10 +298,13 @@ class Session:
         fresh = self.gameplay and feedback is None and command == self.last_command
         tone = self.last_tone if fresh else None
         temper = self.last_temper if (fresh and self.last_temper != COMPLY) else None
+        how = self.last_contrary[1] if (temper == CONTRARY and self.last_contrary) else ""
         res = self.agent.think(self.game, command, feedback_events=events, lock=self.lock, tone=tone,
-                               refuse=refuse and feedback is None, on_say=on_say, temper=temper)
+                               refuse=refuse and feedback is None, on_say=on_say, temper=temper, temper_how=how)
         if temper:
             res["temper"] = temper
+            if temper == CONTRARY and self.last_contrary:
+                res["contrary_plan"] = self.last_contrary
         return res
 
     # ---- 3) 套用計畫 ----
@@ -323,7 +331,7 @@ class Session:
                     result = dict(result, actions=fixed)
             llm_actions = result.get("actions", [])
             if temper == CONTRARY:                    # v10.1 唱反調：程式把主人要的動作反過來做
-                acts, how = contrary_actions(llm_actions, self.temper_rng)
+                acts, how = result.get("contrary_plan") or contrary_actions(llm_actions, self.temper_rng)
                 result = dict(result, actions=acts, llm_actions=llm_actions, contrary=how)
                 extra.append(E("contrary", TEMPER_EVENT[CONTRARY].format(how=how), how=how))
                 flags.append(TEMPER_FLAG[CONTRARY])
