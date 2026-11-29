@@ -20,7 +20,7 @@
         return make3d({ THREE: m[0], GLTFLoader: m[1].GLTFLoader, OBJLoader: m[2].OBJLoader, clone: m[3].clone,
                         RoomEnvironment: m[4].RoomEnvironment }, host, JSON.parse(a.textContent));
       })
-      .then(function (t) { T3 = t; T3.update(JSON.parse(lastState)); })
+      .then(function (t) { T3 = t; T3.update(JSON.parse(lastState)); if (root.__bendanMarkQuality) root.__bendanMarkQuality(); })
       .catch(function (err) {
         loading3d = null;
         host.innerHTML = "<div class='bd-3dmsg'>😵 3D 載入失敗：" + err.message +
@@ -1196,8 +1196,9 @@
         lastActive = now;
         if (now - REC.lastCut > REC.every) { var ci = CUT_ORDER.indexOf(cam); setCam(CUT_ORDER[(ci + 1) % CUT_ORDER.length], true); REC.lastCut = now; }
       }
-      var W = host.clientWidth || 640, H = Math.round(W * 0.6);
-      if (cvs.width !== Math.round(W * renderer.getPixelRatio())) { renderer.setSize(W, H); camera.aspect = W / H; camera.updateProjectionMatrix(); lastActive = now; }
+      // v10：3D 畫面佔滿整個遊戲視窗（主機有高度就照主機的大小；舊版面沒有高度時用 5:3）
+      var W = host.clientWidth || 640, H = host.clientHeight > 80 ? host.clientHeight : Math.round(W * 0.6), pr = renderer.getPixelRatio();
+      if (cvs.width !== Math.round(W * pr) || cvs.height !== Math.round(H * pr)) { renderer.setSize(W, H); camera.aspect = W / H; camera.updateProjectionMatrix(); lastActive = now; }
       if (now - lastActive > 1500 && now - lastRender < 110) return;        // 沒東西在動：降到每秒約 9 張（省電、不燙）
       // 計時動畫
       for (var i = tweens.length - 1; i >= 0; i--) {
@@ -1321,7 +1322,8 @@
         var hit = raycaster.intersectObjects(wallMeshes, false)[0], ratio = 1;
         if (hit) { var dd = Math.max(0.25, hit.distance - 0.22); ratio = dd / L0; wantPos = pivot.clone().addScaledVector(tmp, dd); wantPos.y += (1 - ratio) * 0.9; }
         // 相機被牆擋住拉近時，改看笨笨前面一點點（不然笨笨會跑到畫面外）
-        wantLook = rp.clone().addScaledVector(fwd, 0.3 + 1.3 * ratio).add(V(0, 0.15 * ratio, 0));
+        // v10：對話框疊在畫面下方，看的點拉近一點，讓笨笨在畫面約 65% 高的地方（不會被對話框蓋住）
+        wantLook = rp.clone().addScaledVector(fwd, 0.3 + 0.45 * ratio).add(V(0, 0.1 * ratio, 0));
       } else if (cam === 'eye') {
         wantPos = rp.clone().addScaledVector(fwd, 0.22).add(V(0, 0.3, 0));
         wantLook = rp.clone().addScaledVector(fwd, 3).add(V(0, 0.22, 0)); snap = true;
@@ -1481,7 +1483,10 @@
       var R0 = REC, g = R0.g, W = R0.canvas.width, H = R0.canvas.height, st = bot.st || {};
       // 監視器的黑白掃描線在畫面上是 CSS 效果，錄影畫布要自己畫一次
       g.filter = cam === 'cctv' ? 'grayscale(0.45) contrast(1.15) brightness(1.05)' : 'none';
-      try { g.drawImage(cvs, 0, 0, W, H); } catch (e) { g.filter = 'none'; return; }
+      // 遊戲畫面的長寬比會跟著視窗變：裁掉多出來的部分（不要壓扁），填滿 1280×768 的錄影畫布
+      var cw = cvs.width, ch = cvs.height, sx = 0, sy = 0, sw = cw, sh = ch;
+      if (cw / ch > W / H) { sw = ch * W / H; sx = (cw - sw) / 2; } else { sh = cw * H / W; sy = (ch - sh) / 2; }
+      try { g.drawImage(cvs, sx, sy, sw, sh, 0, 0, W, H); } catch (e) { g.filter = 'none'; return; }
       g.filter = 'none';
       if (cam === 'cctv') g.drawImage(cctvMask(W, H), 0, 0);
       R0.lastFrame = now;

@@ -59,7 +59,7 @@ def test_widget_game_window_smoke(progress):
             time.sleep(0.01)
         assert ui.session.history[-1]["cmd"] == "請往前走三格然後吸"
         ui._render(force=True)
-        assert "請往前走三格然後吸" in ui.history.value and "<svg" not in ui.board.value     # v8：只有 3D
+        assert "請往前走三格然後吸" in ui.side.value and "<svg" not in ui.board.value     # v8：只有 3D；v10：紀錄在 📜 面板
         st = json.loads(ui.board.value.split("class='bd-state'>")[1].split("</script>")[0])
         assert (st["robot"]["x"], st["robot"]["y"]) == ui.session.game.pos and "furniture" in st
         assert "bd-assets" in ui.assets3d.value and not hasattr(ui, "btn_view")
@@ -120,27 +120,59 @@ def test_scene3d_models_cover_every_furniture_key():
 
 
 def test_widget_title_screen_start_and_back(progress):
+    """v10 主畫面：封面＋大標題、左邊四顆按鈕（遊戲／測試／設定／結束）；選關在 ⚙️ 設定裡；遊戲中左上「⬅ 返回」。"""
     pytest.importorskip("ipywidgets")
     from bendan.ui.widget_mode import WidgetGame
     ui = WidgetGame(0, "serious", tick=0.01, progress=progress, seed=0)
     try:
         assert ui.on_title and ui.title_screen.layout.display == "flex" and ui.game_screen.layout.display == "none"
         assert "bd-cover-main" in ui.cover.value and "data:image/jpeg;base64," in ui.cover.value
-        assert ui.dd_level in ui.title_screen.children and ui.btn_start in ui.title_screen.children
-        assert not hasattr(ui, "btn_next")                                   # 遊戲中不能選關
+        assert "bd-version" in ui.cover.value and "開啟遊戲視窗" in ui.launch.value
+        assert [b.description for b in (ui.btn_play, ui.btn_test, ui.btn_settings, ui.btn_quit)] == \
+            ["🎮 遊戲", "🧪 測試", "⚙️ 設定", "結束"]
+        assert ui.dd_level in ui.settings_panel.children and ui.settings_panel.layout.display == "none"
+        ui.btn_settings.value = True
+        assert ui.settings_panel.layout.display == "flex"
+        assert not hasattr(ui, "btn_next") and not hasattr(ui, "tb_mode")   # 遊戲中不能選關；玩家只有賣蠢模式
         ui.dd_level.value = 2
         assert "第 2 關" in ui.level_info.value and ui.session.game.level_id == 0   # 選了還沒開始
         ui._on_start(None)
         assert not ui.on_title and ui.session.game.level_id == 2 and ui.game_screen.layout.display == "flex"
-        assert "data-act='cam'" in ui._head_html()                           # 右上：換視角
-        assert "data-act='quality'" in ui._head_html() and "data-act='stats'" in ui._head_html()   # 3D 畫質／效能面板
+        assert ui.settings_panel.layout.display == "none"
+        assert "data-act='back'" in ui._head_html()                           # 左上：返回
+        for act in ("cam", "quality", "stats", "rec", "fullscreen", "reset", "log", "info", "home", "tts"):
+            assert f"data-act='{act}'" in ui.menu.value, act                  # 右上 ⚙️ 選單
+        ui._render(force=True)
+        assert "受損" in ui.status.value or "完好" in ui.status.value
+        assert "bd-dlg" in ui.bubble.value
         ui._take_input("/level 5")
         assert ui.session.game.level_id == 2 and "返回" in ui.say            # 遊戲中打指令也不能換關
-        ui._on_back(None)
+        ui.act_in.value = json.dumps({"a": "info", "id": 1})                  # HTML 按鈕 → Python
+        assert ui.extra.layout.display == "block" and "成就" in ui.extra.value
+        ui.act_in.value = json.dumps({"a": "close-extra", "id": 2})
+        assert ui.extra.layout.display == "none"
+        ui.act_in.value = json.dumps({"a": "back", "id": 3})
         assert ui.on_title and ui.title_screen.layout.display == "flex"
     finally:
         ui.quit()
 
+
+def test_result_card_shows_after_level_ends(progress):
+    """過關或失敗：正中間跳出結算卡片，有「再玩一次」和「回主畫面」。"""
+    pytest.importorskip("ipywidgets")
+    from bendan.ui.widget_mode import WidgetGame
+    ui = WidgetGame(0, "serious", tick=0.01, progress=progress, seed=0)
+    try:
+        ui._on_start(None)
+        ui.session._absorb(ui.session.game.fail("time_up", "測試：時間到"))
+        ui._render(force=True)
+        assert ui.result.layout.display == "block" and "data-act='reset'" in ui.result.value
+        assert "data-act='back'" in ui.result.value and "時間到" in ui.result.value
+        ui.act_in.value = json.dumps({"a": "reset", "id": 1})
+        ui._render(force=True)
+        assert ui.result.layout.display == "none" and not ui.session.game.over
+    finally:
+        ui.quit()
 
 
 def test_hud_splits_mood_change_into_tone_and_events(session_factory):
@@ -192,7 +224,7 @@ def test_record_button_and_director_are_wired(progress):
         assert key in SCENE3D_JS, key
     ui = WidgetGame(1, "serious", tick=0.01, progress=progress, seed=0)
     try:
-        assert "data-act='rec'" in ui._head_html() and "🎬 錄影" in ui._head_html()
+        assert "data-act='rec'" in ui.menu.value and "🎬 錄影" in ui.menu.value
         assert "toggleRec" in ui.js.value and "bd-recording" in ui.js.value
         ui._take_input("往前走 1 公尺")
         for _ in range(300):

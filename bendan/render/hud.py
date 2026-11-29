@@ -237,3 +237,88 @@ def achievements_html(progress):
         f"<b>{html.escape(a['name'])}</b>：{html.escape(a['desc'])}</li>" for a in ACHIEVEMENTS)
     return (f"<div style='font-family:sans-serif;font-size:13px'><b>成就 {len(got)}/{len(ACHIEVEMENTS)}</b>"
             f"<ul>{items}</ul></div>")
+
+
+# ===================== v10：全畫面遊戲視窗的 HUD（疊在 3D 畫面上） =====================
+# 3D 畫面佔滿整個視窗，其他東西用半透明的小元件疊在上面：
+#   左上：⬅ 返回、關卡名稱（dialog 以外的文字都很小）｜右上：狀態小標籤（受損、步數、灰塵）＋ ⚙️ 選單
+#   下方正中：笨笨最後一句話（深色半透明圓角框、白色大字）｜最下面：淡淡的輸入列
+#   過關／失敗：正中間的結算卡片｜📜 紀錄：右側可以收起來的面板
+
+
+def dialog_html(session, say="", thinking=False):
+    """笨笨的對話框：只顯示最後一句話。模型在想的時候顯示「……」。"""
+    if thinking:
+        body = "<span class='bd-thinking'>🤔 想一下<i>.</i><i>.</i><i>.</i></span>"
+    else:
+        body = html.escape(say or "……")
+    emo = EMOTION_ICON.get(session.emotion, "🤖") if session.mode == "silly" else "🤖"
+    return f"<div class='bd-dlg'><div class='bd-dlg-name'>{emo} 笨笨</div><div class='bd-dlg-text'>{body}</div></div>"
+
+
+def damage_chip(game):
+    """受損程度的小標籤：完好／冒煙……／爆炸。"""
+    from ..world.constants import DAMAGE_STAGES, MAX_DAMAGE
+    if game.damage <= 0:
+        return "<span class='bd-chip' title='受損程度'>🛠️ 完好</span>"
+    if game.damage >= MAX_DAMAGE:
+        return "<span class='bd-chip bd-chip-bad' title='受損程度'>💥 爆炸了</span>"
+    icon, _ = DAMAGE_STAGES[game.damage]
+    left = MAX_DAMAGE - game.damage
+    bad = " bd-chip-bad" if left <= 2 and game.can_explode else ""
+    tip = "新手關不會爆炸" if not game.can_explode else f"再出事 {left} 次就爆炸；回充電座可以修一級"
+    return (f"<span class='bd-chip{bad}' title='{html.escape(tip, quote=True)}'>{icon} 受損 "
+            f"{game.damage}/{MAX_DAMAGE - 1}</span>")
+
+
+def status_chips_html(session):
+    """右上角的狀態小標籤：受損、剩下步數、剩下灰塵（有指令上限的關卡再加剩幾句）。"""
+    g = session.game
+    chips = [damage_chip(g)]
+    if g.step_limit:
+        left = g.steps_left
+        warn = " bd-chip-bad" if left <= 20 else ""
+        chips.append(f"<span class='bd-chip{warn}' title='走超過步數上限就失敗（1 步＝50 公分）'>👣 剩 {left} 步</span>")
+    else:
+        chips.append(f"<span class='bd-chip' title='已經走了幾步（1 步＝50 公分）'>👣 {g.steps} 步</span>")
+    chips.append(f"<span class='bd-chip' title='還沒吸的灰塵'>🧹 剩 {len(g.dirt)} 坨</span>")
+    if session.commands_left() is not None:
+        left = session.commands_left()
+        warn = " bd-chip-bad" if left <= 3 else ""
+        chips.append(f"<span class='bd-chip{warn}' title='這一關的指令上限'>💬 剩 {left} 句</span>")
+    return "<div class='bd-chips'>" + "".join(chips) + "</div>"
+
+
+def log_html(session, events=()):
+    """📜 紀錄面板（預設收起來）：本關說明、最近的事件、指令紀錄。"""
+    return ("<div class='bd-log'>"
+            f"{tip_html(session)}{modifiers_html(session)}"
+            f"<div class='bd-log-h'>最近發生的事</div>{events_html(events) or '<div class=bd-muted>還沒有事件</div>'}"
+            f"{history_html(session, limit=12)}</div>")
+
+
+def result_card_html(session, has_next=False):
+    """過關／失敗時正中間的結算卡片，附上「再玩一次」「下一關」「回主畫面」。"""
+    r = session.result
+    if not r or not session.gameplay:
+        return ""
+    ok = r["cleared"]
+    title = "🎉 過關！" if ok else "💀 失敗"
+    reason = "" if ok else f"<div class='bd-res-reason'>{html.escape(FAIL_TEXT.get(r.get('failed'), '這一關沒過'))}</div>"
+    rows = "".join(f"<tr><td>{html.escape(k)}</td><td>{v:+d}</td></tr>" for k, v in r["breakdown"].items())
+    par = f"（標準 {r['par']} 句）" if r.get("par") else ""
+    ach = "".join(f"<div class='bd-res-ach'>🏅 <b>{html.escape(a['icon'] + ' ' + a['name'])}</b>：{html.escape(a['desc'])}</div>"
+                  for a in session.new_achievements)
+    quote = f"<div class='bd-res-quote'>本關金句：「{html.escape(r['quote'])}」</div>" if r.get("quote") else ""
+    btns = "<button class='bd-cardbtn' data-act='reset'>↺ 再玩一次</button>"
+    if ok and has_next:
+        btns += "<button class='bd-cardbtn bd-cardbtn-go' data-act='next'>▶ 下一關</button>"
+    btns += "<button class='bd-cardbtn' data-act='back'>⬅ 回主畫面</button>"
+    return (f"<div class='bd-result {'bd-result-ok' if ok else 'bd-result-fail'}'>"
+            f"<div class='bd-res-title'>{title} <span class='bd-res-stars'>{stars_text(r['stars'])}</span></div>{reason}"
+            f"<div class='bd-res-line'>總分 <b>{r['score']}</b>｜指令 {r['n_commands']} 句{par}</div>"
+            f"<table class='bd-res-table'>{rows}</table>{quote}{ach}<div class='bd-res-btns'>{btns}</div></div>")
+
+
+FAIL_TEXT = {"exploded": "💥 笨笨爆炸了", "time_up": "⏱️ 時間到：步數或指令用完了", "owner_faint": "🤯 主人氣昏了",
+             "out_of_battery": "🪫 笨笨沒電了"}

@@ -62,12 +62,14 @@ def test_title_screen_has_model_picker_and_bench_button(progress):
     from bendan.ui.widget_mode import WidgetGame
     ui = WidgetGame(0, "serious", tick=0.01, progress=progress, seed=0)
     try:
-        assert ui.model_pick in ui.title_screen.children and ui.btn_bench in ui.title_screen.children
+        assert ui.model_pick in ui.settings_panel.children and ui.bench_panel in ui.test_panel.children
         assert ui.model_pick.disabled                      # 離線 FakeLLM：只有一個「大腦」，不能切
-        ui.btn_bench.value = True
-        assert ui.bench_panel.layout.display == "block" and "跑分" in ui.bench_panel.value
-        ui.btn_bench.value = False
-        assert ui.bench_panel.layout.display == "none"
+        ui.btn_test.value = True                           # 🧪 測試：看最近一次的跑分
+        assert ui.test_panel.layout.display == "flex" and "跑分" in ui.bench_panel.value
+        ui.btn_settings.value = True                       # 兩個面板一次只開一個
+        assert ui.test_panel.layout.display == "none" and not ui.btn_test.value
+        ui.btn_settings.value = False
+        assert ui.settings_panel.layout.display == "none"
     finally:
         ui.quit()
 
