@@ -77,9 +77,21 @@ class FakeLLM:
         self.think_time = think_time
         self.noise = noise          # 正經模式也偶爾出錯的機率（離線測試模式：三個假模型的成績才不會一模一樣）
 
-    def chat(self, messages, temperature=0.5):
-        if self.think_time:
-            time.sleep(self.rng.uniform(*self.think_time))      # 假裝在思考
+    def chat(self, messages, temperature=0.5, on_text=None):
+        wait = self.rng.uniform(*self.think_time) if self.think_time else 0.0      # 假裝在思考
+        out = self._reply(messages)
+        if on_text is None:
+            time.sleep(wait)
+            return out
+        # v10 假裝串流（跟真模型一樣 say 先出來）：想到一半先吐出 say，動作晚一點才到
+        time.sleep(wait * 0.6)
+        cut = out.find(', "emotion"')
+        on_text(out[:cut] if cut > 0 else out)
+        time.sleep(wait * 0.4)
+        on_text(out)
+        return out
+
+    def _reply(self, messages):
         system = messages[0]["content"]
         silly = "笨笨" in system
         last = messages[-1]["content"]
@@ -130,4 +142,4 @@ class FakeLLM:
     def _out(actions, say, emotion):
         # 跟真模型一樣用公分（parse_simple_command 內部算格數，輸出時才換成 cm）
         actions = [{"op": "forward", "cm": a["n"] * CELL_CM} if a["op"] == "forward" else a for a in actions]
-        return json.dumps({"actions": actions, "say": say, "emotion": emotion}, ensure_ascii=False)
+        return json.dumps({"say": say, "emotion": emotion, "actions": actions}, ensure_ascii=False)   # v10：say 先

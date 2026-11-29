@@ -254,10 +254,14 @@ def achievements_html(progress):
 #   過關／失敗：正中間的結算卡片｜📜 紀錄：右側可以收起來的面板
 
 
-def dialog_html(session, say="", thinking=False):
-    """笨笨的對話框：只顯示最後一句話。模型在想的時候顯示「……」。"""
+THINK_TEXT = ((0, "🤔 想一下"), (3, "🤔 還在想"), (8, "🤔 想好久喔（急的話先按「停」）"))
+
+
+def dialog_html(session, say="", thinking=False, waited=0.0):
+    """笨笨的對話框：只顯示最後一句話。模型在想的時候顯示「想一下…」（等越久字越不一樣，看得出來沒當掉）。"""
     if thinking:
-        body = "<span class='bd-thinking'>🤔 想一下<i>.</i><i>.</i><i>.</i></span>"
+        label = [txt for sec, txt in THINK_TEXT if waited >= sec][-1]
+        body = f"<span class='bd-thinking'>{label}<i>.</i><i>.</i><i>.</i></span>"
     else:
         body = html.escape(say or "……")
     emo = EMOTION_ICON.get(session.emotion, "🤖") if session.mode == "silly" else "🤖"

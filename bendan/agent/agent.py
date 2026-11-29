@@ -9,7 +9,7 @@ from contextlib import nullcontext
 from .. import llm
 from .flavor import level_flavor, pick_flavor
 from .memory import Memory, events_to_text
-from .parsing import REPLY_SCHEMA, parse_reply
+from .parsing import REPLY_SCHEMA, early_say, parse_reply
 from .perception import describe_world
 from ..gameplay.mood import tone_prompt
 from .prompts import (ACTION_SPEC, FEEDBACK_TEXT, PERSONA_SERIOUS, PERSONA_SILLY, REFUSE_TEXT,
@@ -68,20 +68,30 @@ class Agent:
                     f"【世界狀態】\n{world}\n\n【記憶】\n{mem}{mood_txt}\n\n" + FEEDBACK_TEXT)
         return [{"role": "system", "content": self.system_prompt(game, mood)}, {"role": "user", "content": user}]
 
-    def think(self, game, command, feedback_events=None, lock=None, mood=None, refuse=False, tone=None):
+    def think(self, game, command, feedback_events=None, lock=None, mood=None, refuse=False, tone=None, on_say=None):
+        """on_say（v10）：模型的 say 一產生完就先呼叫 on_say(say)（串流；動作還在路上）。之後照常回傳整個結果。"""
         with (lock or nullcontext()):          # 讀取世界狀態時上鎖（背景執行緒安全）
             messages = self.build_messages(game, command, feedback_events, mood, refuse, tone=tone)
         temperature = 0.2 if self.mode == "serious" else (level_flavor(game)["temperature"] if self.flavor else 0.8)
         result = {"command": command, "mode": self.mode, "raws": [], "errors": [],
                   "format_ok": False, "retried": False, "ok": False, "dazed": False,
                   "actions": [], "say": "", "emotion": None, "refused": False, "flavor": self.last_flavor,
-                  "temperature": temperature, "format": None}
+                  "temperature": temperature, "format": None, "say_latency": None}
         t0 = time.perf_counter()
+
+        def on_text(text):                      # 串流：say 完整了就先交出去（只交一次）
+            if result["say_latency"] is None and (say := early_say(text)):
+                result["say_latency"] = time.perf_counter() - t0
+                try:
+                    on_say(say)
+                except Exception:               # noqa: BLE001 — 畫面那邊出錯不影響思考
+                    pass
         call_seed = self.llm_rng.randrange(2 ** 31) if self.llm_rng else None
         for attempt in range(2):                # 解析失敗自動重試一次
             try:
                 raw = llm.chat(messages, temperature=temperature, schema=REPLY_SCHEMA,
-                               seed=None if call_seed is None else call_seed + attempt)
+                               seed=None if call_seed is None else call_seed + attempt,
+                               on_text=on_text if (on_say is not None and attempt == 0) else None)
                 result["format"] = llm.STATE.last_format
             except Exception as exc:            # noqa: BLE001 — API 出錯就發呆，不讓遊戲當掉
                 result["errors"].append(f"API 錯誤：{type(exc).__name__}: {str(exc)[:100]}")
@@ -97,7 +107,7 @@ class Agent:
                 messages = messages + [
                     {"role": "assistant", "content": raw},
                     {"role": "user", "content": "你的回覆不符合格式：" + "；".join(errs[:3])
-                     + '。請只輸出一個 JSON 物件，例如 {"actions": [{"op": "forward", "cm": 50}], "say": "好"}'},
+                     + '。請只輸出一個 JSON 物件，例如 {"say": "好", "emotion": "普通", "actions": [{"op": "forward", "cm": 50}]}'},
                 ]
         result["latency"] = time.perf_counter() - t0
         if not result["ok"]:                    # 兩次都失敗 → 發呆演出，把模型原話秀出來

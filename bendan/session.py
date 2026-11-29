@@ -279,12 +279,13 @@ class Session:
         return events + self.apply(label, res, kind="local")
 
     # ---- 2) 思考（在背景執行緒呼叫）----
-    def think(self, command, feedback=None, refuse=False):
+    def think(self, command, feedback=None, refuse=False, on_say=None):
+        """on_say：串流時 say 一出來就先呼叫（遊戲視窗用來「先講話再動」）。"""
         events = feedback["events"] if feedback else None
         # 語氣只在「玩家剛說的那一句」有用（回饋回合不帶）；正經模式、評估（gameplay=False）不帶
         tone = self.last_tone if (self.gameplay and feedback is None and command == self.last_command) else None
         return self.agent.think(self.game, command, feedback_events=events, lock=self.lock, tone=tone,
-                                refuse=refuse and feedback is None)
+                                refuse=refuse and feedback is None, on_say=on_say)
 
     # ---- 3) 套用計畫 ----
     def apply(self, command, result, kind="command", depth=0):

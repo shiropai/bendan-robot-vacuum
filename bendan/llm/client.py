@@ -44,6 +44,7 @@ class LLMState:
         self.bad_formats = set()
         # 上一次呼叫實際用的格式（每個執行緒各自記）："json_schema"／"json_schema_lite"／"json_object"／"plain"
         self.seed_supported = True       # 送 seed 讓抽樣可重現（vLLM、OpenAI、Ollama 都吃）
+        self.stream_supported = True     # v10 串流（先講話再動）；伺服器不吃就記下來，之後都用一般呼叫
         self.available_models = []
         self.fake = FakeLLM()
         self.fakes = {}                 # 測試模式離線時：每個模型名字一個 FakeLLM（種子不同，三條長條才不會一樣）
@@ -202,19 +203,21 @@ def model_name():
 FORMATS = ("json_schema", "json_schema_lite", "json_object", "plain")   # 由嚴到鬆；不支援就往下一個退
 
 
-def chat(messages, temperature=0.5, max_tokens=300, seed=None, schema=None):
+def chat(messages, temperature=0.5, max_tokens=300, seed=None, schema=None, on_text=None):
     """送出 messages，回傳模型的文字回覆。
 
     seed：固定抽樣（同樣的 messages＋seed → 同樣的回覆），評估用。
     schema：回覆的 JSON Schema。給了就用結構化輸出（伺服器保證格式正確）；伺服器不支援時自動退回，
     實際用的格式記在 STATE.last_format（評估、log 用，避免不同格式的結果混在一起比較）。
+    on_text（v10）：給了就用串流，每收到一段就呼叫 on_text(目前為止的全文)。回傳值不變（還是整段文字）。
+    遊戲用它「先講話再動」：say 一出來就先顯示，動作晚一點才到。伺服器不支援串流時自動改回一般呼叫。
     """
     _ensure()
     model = current_model()
     if STATE.use_fake:
         STATE.last_format = "fake"
         fake = STATE.fakes.get(model, STATE.fake) if getattr(_LOCAL, "model", None) else STATE.fake
-        return fake.chat(messages, temperature)
+        return fake.chat(messages, temperature, on_text=on_text)
     if is_qwen3(model) and messages and messages[-1].get("role") == "user":
         # Qwen3 預設會先輸出一大段 <think> 思考過程（又慢又會被 max_tokens 截斷）。實測課程伺服器：
         # chat_template_kwargs 會被代理丟掉，只有在訊息最後加 /no_think 有效（會留一個空的 <think></think>，下面剝掉）。
@@ -223,8 +226,12 @@ def chat(messages, temperature=0.5, max_tokens=300, seed=None, schema=None):
     if seed is not None and STATE.seed_supported:
         kwargs["seed"] = int(seed)
     for fmt in _formats(schema):
+        extra = _response_format(fmt, schema)
         try:
-            resp = _create(**kwargs, **_response_format(fmt, schema))
+            if on_text is not None and STATE.stream_supported:
+                text = _stream(kwargs, extra, on_text)
+            else:
+                text = _create(**kwargs, **extra).choices[0].message.content
         except Exception as exc:   # noqa: BLE001
             if fmt == "plain" or getattr(exc, "status_code", None) not in (400, 422):
                 raise
@@ -232,8 +239,34 @@ def chat(messages, temperature=0.5, max_tokens=300, seed=None, schema=None):
             print(f"⚠️ 伺服器不支援 {fmt}，改用下一種格式。（{str(exc)[:80]}）")
             continue
         STATE.last_format = fmt
-        return _clean(resp.choices[0].message.content)
+        return _clean(text)
     raise RuntimeError("沒有可用的輸出格式")      # 走不到這裡：plain 一定會試
+
+
+def _stream(kwargs, extra, on_text):
+    """串流呼叫：一段一段收，每段都把「目前為止的全文」交給 on_text，最後回傳全文。
+
+    還沒收到任何字就出錯 → 用一般呼叫再送一次：一般呼叫成功，代表是串流的問題（記下來，之後都不串流）；
+    一般呼叫也失敗，就照常丟出錯誤（格式不支援的 400 由 chat 往下一種格式退）。
+    """
+    parts = []
+    try:
+        for chunk in _create(**dict(kwargs, stream=True), **extra):
+            piece = chunk.choices[0].delta.content if chunk.choices else None
+            if piece:
+                parts.append(piece)
+                try:
+                    on_text("".join(parts))
+                except Exception:   # noqa: BLE001 — 畫面那邊出錯不能害模型的回覆不見
+                    pass
+    except Exception:   # noqa: BLE001
+        if parts:
+            raise
+        text = _create(**kwargs, **extra).choices[0].message.content
+        STATE.stream_supported = False
+        print("⚠️ 伺服器不支援串流，改用一般呼叫（笨笨會想完才講話）。")
+        return text
+    return "".join(parts)
 
 
 def _formats(schema):

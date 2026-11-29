@@ -34,6 +34,7 @@ v10 版面（參考市面上的遊戲：3D 畫面佔滿整個視窗，其他東�
 """
 import base64
 import html
+import functools
 import json
 import re
 import threading
@@ -48,7 +49,7 @@ from ..gameplay.progress import Progress
 from ..gameplay.scoring import stars_text
 from ..render import dialog_html, log_html, result_card_html, status_chips_html
 from ..render.board import EMOTION_ICON, lid_color
-from ..render.scene import scene_html
+from ..render.scene import scene_html, scene_static_html, static_key
 from ..session import EXECUTOR, Session
 from ..world.constants import E
 from ..world.levels import CAMPAIGN, level_title
@@ -87,7 +88,7 @@ MENU_ITEMS = (
     ("rec", "<span class='bd-rec-off'>🎬 錄影</span><span class='bd-rec-on'>⏹ 停止錄影</span>",
      "把 3D 畫面（含字幕和音效）錄成影片檔；錄影時每 5 秒自動換機位"),
     ("fullscreen", "⛶ 全螢幕", "再按一次（或 Esc）離開全螢幕"),
-    ("quality", "⚙️ 畫質", "低（最省）→ 中 → 高（最漂亮）"),
+    ("quality", "⚙️ 畫質", "自動 → 低（最省）→ 中 → 高（最漂亮）"),
     ("stats", "📈 效能", "顯示 FPS、每張畫面的繪圖次數"),
     ("tts", "🔊 聲音開／關", "笨笨說話和音效"),
     ("home", "🔋 回充電座", "直接回充電座（可以修好一級受損）"),
@@ -117,7 +118,8 @@ def menu_html(tts=True):
 QUALITY_HTML = (
     "<div class='bd-setrow'><span class='bd-setlabel'>🖥️ 畫質</span>"
     + "".join(f"<button class='bd-seg' data-act='quality-set' data-q='{k}' title='{t}'>{n}</button>"
-              for k, n, t in (("low", "低", "不要陰影，最省電"), ("mid", "中", "預設"), ("high", "高", "最漂亮，需要好一點的顯示卡")))
+              for k, n, t in (("auto", "自動", "預設：依電腦速度自動調整（卡了就降一級）"), ("low", "低", "不要陰影，最省電"),
+                              ("mid", "中", "一般"), ("high", "高", "最漂亮，需要好一點的顯示卡")))
     + "</div>")
 
 
@@ -375,14 +377,19 @@ var tries = 0;
   }
   function menu(open) { root.classList.toggle('bd-menu-open', open === undefined ? !root.classList.contains('bd-menu-open') : open); }
   // 畫質：存在 localStorage，3D 載入後套用；設定面板上標出現在用的是哪一個
-  function quality() {
+  function quality() {        // 回傳 [模式, 目前那一級]：模式是 auto（自動）或 low／mid／high
     var b = root.__bendan3d;
-    if (b && b.perf) return b.perf().quality;
-    try { return localStorage.getItem('bendan-quality') || 'mid'; } catch (err) { return 'mid'; }
+    if (b && b.perf) { var p = b.perf(); return [p.mode || p.quality, p.quality]; }
+    try { var k = localStorage.getItem('bendan-quality') || 'auto'; return [k, k === 'auto' ? '' : k]; } catch (err) { return ['auto', '']; }
   }
+  var QNAME = { low: '低', mid: '中', high: '高' };
   function markQuality() {
     var cur = quality();
-    root.querySelectorAll('[data-q]').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-q') === cur); });
+    root.querySelectorAll('[data-q]').forEach(function (b) {
+      var k = b.getAttribute('data-q');
+      b.classList.toggle('on', k === cur[0]);
+      if (k === 'auto') b.textContent = cur[0] === 'auto' && cur[1] ? '自動（' + QNAME[cur[1]] + '）' : '自動';
+    });
   }
   function setQuality(k) {
     try { localStorage.setItem('bendan-quality', k); } catch (err) { }
@@ -806,7 +813,9 @@ class WidgetGame:
         menucol = W.VBox([self.btn_play, self.btn_test, self.btn_settings, self.btn_quit])
         self.title_screen = W.Box([self.cover, menucol, self.settings_panel, self.test_panel])
         # ---- 遊戲畫面 ----
-        self.board = H("bd-statew")                              # 3D 世界狀態（隱藏的 JSON）
+        self.board = H("bd-statew")                              # 3D 世界狀態：會動的部分（隱藏的小 JSON，每次重畫）
+        self.board_static = H("bd-statew")                       # 3D 世界狀態：地圖、牆、家具（一關只送一次）
+        self._static_key = None
         self.board3d = H("bd-3dwrap", "<div class='bd-3dhost'></div>")   # Three.js 畫在這裡，佔滿整個畫面
         from ..render.assets3d import assets_html
         self.assets3d = W.HTML(assets_html(), layout=W.Layout(display="none"))   # 3D 素材包（家具、寵物），一開始就送
@@ -823,7 +832,7 @@ class WidgetGame:
         self.mic = W.HTML(mic_html(getattr(stt, "label", "") if stt else ""))
         self.btn_stop = W.Button(description="✋ 停", button_style="danger", tooltip="緊急煞車（鍵盤 Esc 也可以）")
         inputbar = W.HBox([self.cmd, self.btn_send, self.mic, self.btn_stop])
-        self.game_screen = W.Box([self.board, self.board3d, self.head, self.status, self.bubble, inputbar,
+        self.game_screen = W.Box([self.board_static, self.board, self.board3d, self.head, self.status, self.bubble, inputbar,
                                   self.side, self.result, self.extra, self.menu])
         self.stage = W.Box([self.title_screen, self.game_screen])
         # ---- 隱藏的通道 ----
@@ -864,6 +873,7 @@ class WidgetGame:
         self._show_title(True)
         self.alive = threading.Event()
         self.alive.set()
+        self._wake = threading.Event()        # v10：模型回覆（或串流的 say）一到就叫醒背景迴圈，不用等下一個 tick
         self._render(force=True)
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
@@ -1018,9 +1028,13 @@ class WidgetGame:
         if pre["handled"]:
             self._talk(pre["say"])
         else:
-            self.future = EXECUTOR.submit(self.session.think, text, None, pre["refuse"])
-            self.future_info = {"command": text, "kind": "command", "depth": 0}
+            info = {"command": text, "kind": "command", "depth": 0, "t0": time.perf_counter()}
+            self.future = EXECUTOR.submit(self.session.think, text, None, pre["refuse"],
+                                          on_say=functools.partial(self._early_say, info))
+            self.future_info = info
+            self.future.add_done_callback(self._wake_up)
         self.dirty = True
+        self._wake_up()
 
     def _on_stop(self, _):
         self.events.extend(self.session.stop())
@@ -1210,16 +1224,28 @@ class WidgetGame:
         return False
 
     # ---------- 背景遊戲迴圈 ----------
+    def _wake_up(self, *_):
+        self._wake.set()
+
     def _loop(self):
         was_over = False
+        next_tick = time.perf_counter()
         while self.alive.is_set():
+            self._wake.clear()
             try:
                 g = self.session.game
                 before = (g.steps, g.pos, g.facing, g.vacuum, g.driving)
                 # 模型在想「新指令」時，笨笨先停下來聽（世界也一起暫停）。新計畫是照下指令那一刻的位置和方向算的；
                 # 以前笨笨會照舊計畫多走 1–2 秒（2–3 步），新計畫到了就從錯的位置開始 → 走到乾淨的地方空吸、撞牆。
                 # 舊計畫反正會被新計畫取代，停下來不會少做什麼；回饋回合是動作做完才問，不受影響。
-                ev = [] if self._listening() else self.session.tick()
+                # v10：世界照固定節奏走（每 tick 一格）；中間被叫醒（回覆到了、串流的 say 到了）只處理回覆和重畫
+                ev, now = [], time.perf_counter()
+                if now >= next_tick:
+                    next_tick += self.tick_s
+                    if next_tick <= now:
+                        next_tick = now + self.tick_s
+                    if not self._listening():
+                        ev = self.session.tick()
                 g = self.session.game
                 if ev:
                     self.events.extend(ev)
@@ -1236,7 +1262,8 @@ class WidgetGame:
                     if res is not None and not info.get("discard"):
                         self.events.extend(self.session.apply(info["command"], res, kind=info["kind"],
                                                               depth=info["depth"]))
-                        self._talk(res["say"] or "……")
+                        if not (info.get("said") and info["said"] == res["say"] == self.say):
+                            self._talk(res["say"] or "……")      # 串流先講過同一句就不再講（語音才不會唸兩次）
                     self.dirty = True
                 if self.stt_future is not None and self.stt_future.done():
                     fut, self.stt_future = self.stt_future, None
@@ -1244,8 +1271,12 @@ class WidgetGame:
                 if self.future is None:
                     fb = self.session.pop_feedback()
                     if fb:
-                        self.future = EXECUTOR.submit(self.session.think, fb["command"], fb)
-                        self.future_info = {"command": fb["command"], "kind": "feedback", "depth": fb["depth"]}
+                        info = {"command": fb["command"], "kind": "feedback", "depth": fb["depth"],
+                                "t0": time.perf_counter()}
+                        self.future = EXECUTOR.submit(self.session.think, fb["command"], fb,
+                                                      on_say=functools.partial(self._early_say, info))
+                        self.future_info = info
+                        self.future.add_done_callback(self._wake_up)
                         self.dirty = True
                 over = self.session.game.over
                 if over and not was_over:            # 剛結束：更新選關清單（可能解鎖了新關卡）
@@ -1257,7 +1288,16 @@ class WidgetGame:
                 self._test_tick()
             except Exception as exc:   # noqa: BLE001
                 self.side.value = f"<pre>背景迴圈錯誤：{html.escape(repr(exc))}</pre>"
-            time.sleep(self.tick_s)
+            self._wake.wait(max(0.0, next_tick - time.perf_counter()))
+
+    def _early_say(self, info, text):
+        """（背景執行緒）串流先到的 say：先顯示、先唸，動作晚一點才到。被「停」取消的那句就不講。"""
+        if info.get("discard"):
+            return
+        info["said"] = text
+        self._talk(text)
+        self.dirty = True
+        self._wake_up()
 
     def _listening(self):
         """正在等模型回覆玩家剛下的指令（不是回饋回合）→ 笨笨停下來聽。"""
@@ -1270,18 +1310,26 @@ class WidgetGame:
             return
         self.dirty = False
         s = self.session
+        info = self.future_info or {}
+        # 串流先講話了：對話框顯示那句話（不再是「想一下…」），笨笨頭上的 🤔 留到動作到了才消失
+        now = time.perf_counter()
+        waiting = now - info.get("t0", now) if (thinking and not info.get("said")) else None
         with s.lock:
-            board = scene_html(s.game, emotion=s.emotion, thinking=thinking, tick=self.tick_s)
+            values = {}
+            if (key := static_key(s.game)) != self._static_key:       # v10：地圖這些沒變就不重送（先送，前端才對得上）
+                self._static_key = key
+                values["board_static"] = scene_static_html(s.game)
+            board = scene_html(s.game, static=False, emotion=s.emotion, thinking=thinking, tick=self.tick_s)
             result = result_card_html(s, has_next=self._next_unlocked()) if s.game.over else ""
-            values = {
+            values.update({
                 "board": board,
                 "head": self._head_html(),
                 "status": status_chips_html(s),
-                "bubble": dialog_html(s, self.say, thinking),
+                "bubble": dialog_html(s, self.say, waiting is not None, waited=waiting or 0.0),
                 "side": log_html(s, self.events),
                 "result": result,
                 "botw": self._bot_html(),
-            }
+            })
         for name, value in values.items():
             w = getattr(self, name)
             if w.value != value:
@@ -1294,6 +1342,7 @@ class WidgetGame:
         if self.test_run is not None:
             self.test_run.stop()
         self.alive.clear()
+        self._wake_up()
         self.closed = True
         for w in self._controls:
             w.disabled = True
