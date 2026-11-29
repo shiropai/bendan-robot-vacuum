@@ -1,37 +1,41 @@
-"""🎮 遊戲視窗（ipywidgets）：像遊戲一樣的單一畫面，可以「彈出成獨立視窗」或全螢幕。
+"""🎮 遊戲視窗（ipywidgets）：在 Notebook 執行一格，按「▶ 開啟遊戲視窗」就開一個全畫面的獨立遊戲視窗。
 
-主畫面（一開始）：封面圖（`bendan/assets/cover.jpg`）＋大標題；左上 🗺️ 選關、正中間 ▶ 開始遊戲。
-遊戲中不能選關：左上「⬅ 返回」回主畫面選關，右上「🎥 換視角」。
+v10 版面（參考市面上的遊戲：3D 畫面佔滿整個視窗，其他東西用半透明的小元件疊在上面）：
 
-    ┌ [⬅ 返回] 🧹 笨笨掃地機  第 3 關……   [🪟 彈出] [⛶ 全螢幕] [🎥 換視角] ┐
-    │ 賣蠢/正經｜🔊｜↺ 重來｜📋 成就／說明｜結束                           │
-    │ ┌──────── 遊戲畫面（3D，Three.js）────────┐ ┌──── 右側面板 ────┐ │
-    │ │ 〔🎥 跟隨 ▸〕按一下換下一個視角           │ │ 🧭 面向東 ➡       │ │
-    │ └─────────────────────────────────────────┘ │ 🔋💗🩸 量表        │ │
-    │ 🤖 笨笨：「收到，但撞到不是我的錯」            │ 難度標籤、事件     │ │
-    │ [ 跟笨笨說話…    ][送出][🎤][✋ 停！][🔋 回充][💗 哄一下]  └──────────┘ │
-    │ 📜 指令紀錄（最新在上）：你說了什麼 → 笨笨回什麼、做了什麼 → 結果       │
-    └──────────────────────────────────────────────────────────────────────┘
+    主畫面                                            遊戲中
+    ┌──────────────────────────────────────┐          ┌──────────────────────────────────────────────┐
+    │ 笨笨                                 │          │[⬅ 返回][第 3 關…]   [🛠️ 完好][👣][🧹][⚙️]│
+    │ 掃地機     （封面圖）                │          │                                              │
+    │                                      │          │              3D 畫面（佔滿）                 │
+    │ (🎮 遊戲)                ┌ ⚙️ 設定 ┐ │          │                                              │
+    │ (🧪 測試)                │選關、模型│ │          │     ┌──── 🤖 笨笨：最後一句話 ────┐         │
+    │ (⚙️ 設定)                │畫質、聲音│ │          │     └─────────────────────────────┘         │
+    │ (結束)                   └──────────┘ │          │     ( 跟笨笨說話…            🎤 ✋ )         │
+    │                               v10.0  │          └──────────────────────────────────────────────┘
+    └──────────────────────────────────────┘
+
+- ⚙️ 選單（遊戲中右上角）：換視角、錄影、全螢幕、畫質、效能、聲音、回充、重來、📜 紀錄、成就／說明。
+- 過關／失敗：正中間跳出結算卡片（再玩一次／下一關／回主畫面）。
 
 技術說明：
 - 遊戲迴圈與 LLM 都在背景執行緒，按「停！」可以隨時打斷。畫面是 ipywidgets（透過 Jupyter 的 comm 跟 Python 溝通）。
-- 「彈出視窗」是一小段前端 JS：把整個遊戲的 DOM 搬進 `window.open()` 開的新視窗（同一個網域，
+- 「遊戲視窗」是一小段前端 JS：把整個遊戲的 DOM 搬進 `window.open()` 開的新視窗（同一個網域，
   widget 的事件和通訊照常運作）；關掉視窗會自動搬回 Notebook。**不需要安裝任何 JupyterLab 擴充套件**。
   實測課程 JupyterHub（JupyterLab 4.6、ipywidgets 8）：只有 widgets 擴充套件、沒有 jupyter-server-proxy／voila，
-  所以沒辦法另開一個網頁伺服器；這是不用裝東西就能做到「彈出式遊戲視窗」的方法。
-- 鍵盤：Enter 送出（中文輸入法選字時不會誤送）、Esc＝停！、↑／↓ 叫出之前講過的指令；點指令紀錄可以把那句放回輸入框。
-- 🎤 語音輸入：
-  - 有 Whisper（`bendan.voice`，在自己電腦上跑）：**按住 🎤 講話、放開送出**（只點一下＝開始錄，再點一下結束）。
+  所以沒辦法另開一個網頁伺服器；這是不用裝東西就能做到「獨立遊戲視窗」的方法。視窗被擋時也可以按「在這裡玩」。
+- 畫面上的 HTML 按鈕（data-act）透過一個隱藏的文字框把動作傳回 Python（`_on_act`），不用每個按鈕都做成 widget。
+- 鍵盤：Enter 送出（中文輸入法選字時不會誤送）、Esc＝停！（選單開著時是關選單）、↑／↓ 叫出之前講過的指令。
+- 下指令：課程 JupyterHub 是 http，瀏覽器不給麥克風，所以用**電腦內建聽寫**（Mac 按兩下 fn、Windows 按 Win+H）
+  對著輸入列講話（見 `docs/voice_input.md`）。在自己電腦上（localhost）🎤 可以用：
+  - 有 Whisper（`bendan.voice`）：**按住 🎤 講話、放開送出**（只點一下＝開始錄，再點一下結束）。
     瀏覽器錄 16 kHz WAV → 透過一個隱藏的 widget 交給 Python → Whisper 在背景執行緒轉文字 → 當成指令送出。
-    用吼的（音量很大）會被當成「大吼」，笨笨會不開心。
+    用吼的（音量很大）會被當成「大吼」。
   - 沒有 Whisper：改用 Chrome 的 Web Speech API。
-  - 兩種都需要「安全來源」（https 或 localhost）。課程 JupyterHub 是 http，瀏覽器不給麥克風（實測 `not-allowed`），
-    按下去會顯示替代方案（電腦內建聽寫）。評估與設定見 `docs/voice_input.md`。
 """
 import base64
 import html
+import functools
 import json
-import random
 import re
 import threading
 import time
@@ -40,32 +44,84 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .. import llm
+from ..evaluation import testmode
 from ..gameplay.progress import Progress
 from ..gameplay.scoring import stars_text
-from ..render import bubble_html, history_html, side_html
-from ..render.board import EMOTION_ICON, MOOD_LID
-from ..render.scene import scene_html
+from ..render import dialog_html, log_html, result_card_html, status_chips_html
+from ..render.board import EMOTION_ICON, lid_color
+from ..render.scene import scene_html, scene_static_html, static_key
 from ..session import EXECUTOR, Session
 from ..world.constants import E
 from ..world.levels import CAMPAIGN, level_title
-from .commands import COAX_LINES, HELP, change_level, handle_slash
+from .commands import HELP, change_level, handle_slash
 
 COVER = Path(__file__).resolve().parent.parent / "assets" / "cover.jpg"
 LEVEL_CMD_RE = re.compile(r"^\s*/(levels?|next|unlock)\b", re.I)    # 遊戲中不能換關（要回主畫面選）
 WIDGET_HELP = re.sub(r"<b>斜線指令</b>.*?<br>", "", HELP, count=1, flags=re.S)
 
+VERSION = "v10.0"
+
 
 def cover_html():
-    """主畫面的封面：AI 產生的插畫（沒有字）＋用 HTML 疊上去的大標題。沒有圖檔時用漸層背景。"""
+    """主畫面的封面：插畫（沒有字）＋用 HTML 疊上去的大標題，右下角是版本號。沒有圖檔時用漸層背景。"""
     if COVER.exists():
         bg = f"url(data:image/jpeg;base64,{base64.b64encode(COVER.read_bytes()).decode()})"
     else:
         bg = "linear-gradient(135deg,#0f4c5c,#e36414)"
     return (f"<div class='bd-cover' style=\"background-image:{bg}\">"
             "<div class='bd-cover-shade'></div>"
-            "<div class='bd-cover-title'><div class='bd-cover-sub'>用嘴巴指揮掃地機器人</div>"
-            "<div class='bd-cover-main'>笨笨<br>掃地機</div>"
-            "<div class='bd-cover-tag'>它會聽話……大概吧！</div></div></div>")
+            "<div class='bd-cover-title'><div class='bd-cover-sub'>笨笨</div>"
+            "<div class='bd-cover-main'>掃地機</div>"
+            "<div class='bd-cover-tag'>用嘴巴指揮掃地機器人：它會聽話……大概吧！</div></div>"
+            f"<div class='bd-version'>{VERSION}</div></div>")
+
+
+LAUNCH_HTML = (
+    "<div class='bd-launchcard'><div class='bd-launch-icon'>🧹</div><div class='bd-launch-body'>"
+    "<div class='bd-launch-title'>笨笨掃地機</div>"
+    "<div class='bd-launch-sub'>遊戲開在獨立的全畫面視窗裡。按了沒反應的話，點網址列右邊的「已封鎖彈出式視窗」圖示 → 一律允許，再按一次。</div>"
+    "<div class='bd-launch-btns'><button class='bd-launchbtn' data-act='popout'>▶ 開啟遊戲視窗</button>"
+    "<button class='bd-linkbtn' data-act='inline'>在這裡玩</button></div></div></div>")
+
+MENU_ITEMS = (
+    ("cam", "🎥 換視角", "跟隨 → 笨笨視角 → 俯瞰 → 監視器"),
+    ("rec", "<span class='bd-rec-off'>🎬 錄影</span><span class='bd-rec-on'>⏹ 停止錄影</span>",
+     "把 3D 畫面（含字幕和音效）錄成影片檔；錄影時每 5 秒自動換機位"),
+    ("fullscreen", "⛶ 全螢幕", "再按一次（或 Esc）離開全螢幕"),
+    ("quality", "⚙️ 畫質", "自動 → 低（最省）→ 中 → 高（最漂亮）"),
+    ("stats", "📈 效能", "顯示 FPS、每張畫面的繪圖次數"),
+    ("tts", "🔊 聲音開／關", "笨笨說話和音效"),
+    ("home", "🔋 回充電座", "直接回充電座（可以修好一級受損）"),
+    ("reset", "↺ 重來", "重玩這一關"),
+    ("log", "📜 紀錄", "最近的事件和指令紀錄"),
+    ("info", "📋 成就／說明", "成就和指令說明"),
+    ("popout", "🪟 開成獨立視窗", "", "bd-hide-popped"),
+    ("dock", "⤓ 拉回 Notebook", "", "bd-only-popped"),
+)
+
+
+def menu_html(tts=True):
+    """遊戲中右上角的 ⚙️ 選單（開關由前端處理，內容幾乎不會變，不會每個 tick 重畫）。"""
+    items = []
+    for item in MENU_ITEMS:
+        act, label, tip = item[:3]
+        cls = (" " + item[3]) if len(item) > 3 else ""
+        if act == "rec":
+            cls += " bd-recbtn"
+        if act == "tts":
+            label = "🔊 聲音：開" if tts else "🔇 聲音：關"
+        items.append(f"<button class='bd-mi{cls}' data-act='{act}' title='{html.escape(tip, quote=True)}'>{label}</button>")
+    return ("<div class='bd-menu'><button class='bd-chip bd-chipbtn bd-menubtn' data-act='menu' title='選單'>⚙️</button>"
+            f"<div class='bd-menulist'>{''.join(items)}</div></div>")
+
+
+QUALITY_HTML = (
+    "<div class='bd-setrow'><span class='bd-setlabel'>🖥️ 畫質</span>"
+    + "".join(f"<button class='bd-seg' data-act='quality-set' data-q='{k}' title='{t}'>{n}</button>"
+              for k, n, t in (("auto", "自動", "預設：依電腦速度自動調整（卡了就降一級）"), ("low", "低", "不要陰影，最省電"),
+                              ("mid", "中", "一般"), ("high", "高", "最漂亮，需要好一點的顯示卡")))
+    + "</div>")
+
 
 _ACTIVE_UI = None
 STT_EXECUTOR = ThreadPoolExecutor(max_workers=1)     # 語音辨識另外一條執行緒，不跟 LLM 搶
@@ -83,46 +139,74 @@ MIC_HELP = (
     " <button class='bd-btn' data-act='close-toast'>知道了</button>")
 
 GAME_CSS = """
-.bd-titlescreen{position:relative!important;width:100%!important;aspect-ratio:16/9;min-height:300px;border-radius:14px;overflow:hidden;container-type:inline-size;
-  margin:4px 0 6px 0;background:#0f4c5c}
+.bendan-game{position:relative;max-width:1200px;box-sizing:border-box;color:#222;
+  font-family:-apple-system,'PingFang TC','Noto Sans TC','Microsoft JhengHei',sans-serif}
+.bendan-game *{box-sizing:border-box}
+/* ---------- Notebook 裡的啟動卡片（遊戲開在獨立視窗；被擋時可以「在這裡玩」） ---------- */
+.bd-launchcard{display:flex;align-items:center;gap:18px;padding:16px 20px;border-radius:18px;color:#fff;
+  background:linear-gradient(120deg,#14213d,#1f4e79);box-shadow:0 6px 18px rgba(0,0,0,.18)}
+.bd-launch-icon{font-size:54px;line-height:1}
+.bd-launch-title{font-size:24px;font-weight:900;letter-spacing:1px}
+.bd-launch-sub{font-size:13px;opacity:.85;margin:4px 0 10px;line-height:1.5}
+.bd-launch-btns{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.bd-launchbtn{font-size:18px;font-weight:900;padding:10px 26px;border-radius:999px;border:3px solid #fff;cursor:pointer;color:#fff;
+  background:linear-gradient(180deg,#7ed957,#3fa535);box-shadow:inset 0 -5px 0 rgba(0,0,0,.18),0 4px 10px rgba(0,0,0,.3)}
+.bd-launchbtn:hover{filter:brightness(1.08)}
+.bd-linkbtn{background:none;border:none;color:#cfe3ff;text-decoration:underline;cursor:pointer;font-size:14px}
+.bendan-popped .bd-launch,.bd-inline .bd-launch{display:none!important}
+.bd-placeholder{padding:14px;border:2px dashed #94b8e0;border-radius:12px;background:#f3f8ff;font-size:15px;color:#222}
+/* ---------- 舞台：主畫面和遊戲畫面都疊在這裡 ---------- */
+.bendan-stage{position:relative!important;width:100%!important;aspect-ratio:16/9;min-height:380px;overflow:hidden!important;
+  border-radius:14px;background:#0f1d2b;margin:0!important;container-type:size}
+.bendan-game:not(.bendan-popped):not(.bd-inline) .bendan-stage{display:none!important}
+.bendan-game.bendan-popped{max-width:none;width:100vw;height:100vh;margin:0;padding:0}
+.bendan-popped .bendan-stage,.bendan-game:fullscreen .bendan-stage{width:100vw!important;height:100vh!important;aspect-ratio:auto;
+  border-radius:0;min-height:0}
+.bendan-game:fullscreen{max-width:none;background:#0f1d2b}
+body.bendan-popup-body{margin:0;overflow:hidden!important;background:#0f1d2b!important;position:static!important}
+.bd-titlescreen,.bd-gamescreen{position:absolute!important;inset:0;margin:0!important;width:auto!important;height:auto!important}
+/* ---------- 主畫面 ---------- */
 .bd-coverbox{position:absolute!important;inset:0;margin:0!important;width:100%!important;height:100%!important}
 .bd-coverbox>div,.bd-cover{width:100%;height:100%}
 .bd-cover{position:relative;background-size:cover;background-position:center}
-.bd-cover-shade{position:absolute;inset:0;background:linear-gradient(90deg,rgba(0,0,0,.45) 0%,rgba(0,0,0,.12) 38%,rgba(0,0,0,0) 60%)}
-.bd-cover-title{position:absolute;left:4%;top:17%;text-align:left;line-height:1.02;transform:rotate(-4deg)}
-.bd-cover-main{font-size:8.6cqw;font-weight:900;letter-spacing:2px;
+.bd-cover-shade{position:absolute;inset:0;background:linear-gradient(90deg,rgba(0,0,0,.55) 0%,rgba(0,0,0,.18) 40%,rgba(0,0,0,0) 62%)}
+.bd-cover-title{position:absolute;left:5%;top:6%;line-height:1}
+.bd-cover-sub{font-size:max(26px,6.4cqw);font-weight:900;color:#fff;letter-spacing:4px;
+  -webkit-text-stroke:max(2px,.3cqw) #1d1d1d;paint-order:stroke fill;filter:drop-shadow(0 4px 0 rgba(0,0,0,.45))}
+.bd-cover-main{font-size:max(48px,12.5cqw);font-weight:900;letter-spacing:2px;margin-top:-.4cqw;
   background:linear-gradient(180deg,#fff27a 0%,#ffd000 38%,#ff8a00 72%,#ff5a00 100%);-webkit-background-clip:text;background-clip:text;color:transparent;
-  -webkit-text-stroke:max(2px,.35cqw) #fff;paint-order:stroke fill;filter:drop-shadow(0 6px 0 #7a2e00) drop-shadow(0 10px 18px rgba(0,0,0,.45))}
-.bd-cover-sub{display:inline-block;font-size:2.3cqw;font-weight:900;color:#fff;background:#222;border:3px solid #fff;
-  border-radius:10px;padding:4px 12px;margin-bottom:10px;box-shadow:0 4px 0 rgba(0,0,0,.35)}
-.bd-cover-tag{margin-top:1.4cqw;font-size:2.2cqw;font-weight:900;color:#fff;-webkit-text-stroke:1px #333;
-  text-shadow:0 3px 0 #333,0 6px 12px rgba(0,0,0,.5)}
-.bd-start{position:absolute!important;left:0!important;right:0!important;top:50%;margin:0 auto!important;transform:translateY(-50%);
-  width:max-content!important;max-width:none!important;height:auto!important;
-  font-size:max(18px,3.6cqw)!important;font-weight:900!important;padding:1.2cqw 4.8cqw!important;border-radius:999px!important;
-  background:linear-gradient(180deg,#ffe066,#ff9f1c 60%,#ff7b00)!important;color:#4a2300!important;border:4px solid #fff!important;
-  box-shadow:0 6px 0 #b85600,0 12px 26px rgba(0,0,0,.4)!important;z-index:3;line-height:1.3!important;cursor:pointer}
-.bd-start:hover{filter:brightness(1.1)}
-.bd-start:active{box-shadow:0 2px 0 #b85600!important;margin-top:4px!important}
-.bd-levelpick{position:absolute!important;top:12px;left:12px;z-index:3;width:auto!important;margin:0!important}
-.bd-levelpick select{font-size:15px!important;font-weight:bold;height:36px!important;border-radius:10px!important;border:3px solid #fff!important;
-  background:rgba(255,255,255,.95)!important;min-width:260px}
-.bd-levelpick label{color:#fff!important;font-weight:900;font-size:16px!important;text-shadow:0 2px 3px #000}
-.bd-levelinfo{position:absolute!important;bottom:12px;left:12px;z-index:3;max-width:42%;margin:0!important}
-.bd-levelinfo .bd-li{background:rgba(255,255,255,.9);border-radius:10px;padding:6px 10px;font-size:max(12px,1.5cqw);line-height:1.4;color:#333;box-shadow:0 2px 8px rgba(0,0,0,.25)}
-.bd-back{font-weight:bold!important;border-radius:10px!important}
-.bd-topbar{align-items:center;gap:6px}
-.bd-topbar>.widget-html{flex:1 1 auto}
-.bd-3dbar{display:none!important}
-.bd-modelpick{position:absolute!important;top:12px;right:12px;z-index:3;width:auto!important;margin:0!important}
-.bd-modelpick .widget-label{color:#fff!important;font-weight:900;text-shadow:0 2px 3px #000}
-.bd-modelpick button{background:rgba(255,255,255,.92)!important;font-weight:bold;border-radius:8px!important;margin-left:3px!important}
+  filter:drop-shadow(3px 0 0 #fff) drop-shadow(-3px 0 0 #fff) drop-shadow(0 3px 0 #fff) drop-shadow(0 -3px 0 #fff)
+    drop-shadow(0 6px 0 #7a2e00) drop-shadow(0 10px 18px rgba(0,0,0,.45))}
+.bd-cover-tag{margin-top:1cqw;font-size:max(12px,1.5cqw);font-weight:800;color:#fff;text-shadow:0 2px 4px rgba(0,0,0,.7)}
+.bd-version{position:absolute;right:1.6%;bottom:2%;font-size:12px;font-weight:700;color:rgba(255,255,255,.85);text-shadow:0 1px 3px #000}
+.bd-menucol{position:absolute!important;left:5.5%;top:47%;width:min(300px,27%)!important;margin:0!important;z-index:3;gap:max(10px,2.2cqh)}
+.bd-pill{width:100%!important;height:auto!important;margin:0!important;padding:max(8px,1.7cqh) 0!important;border-radius:999px!important;
+  font-size:max(16px,2.3cqw)!important;font-weight:900!important;color:#fff!important;letter-spacing:2px;line-height:1.2!important;
+  border:3px solid rgba(255,255,255,.9)!important;cursor:pointer;text-shadow:0 2px 0 rgba(0,0,0,.25);
+  box-shadow:inset 0 -6px 0 rgba(0,0,0,.18),inset 0 4px 0 rgba(255,255,255,.35),0 6px 14px rgba(0,0,0,.35)!important}
+.bd-pill:hover{filter:brightness(1.07);transform:translateY(-1px)}
+.bd-pill:active{transform:translateY(2px)}
+.bd-pill-green{background:linear-gradient(180deg,#8be26a,#3fa535)!important}
+.bd-pill-yellow{background:linear-gradient(180deg,#ffe680,#f2b200)!important;color:#5a3d00!important;text-shadow:none}
+.bd-pill-orange{background:linear-gradient(180deg,#ffbd6e,#ef7a1a)!important}
+.bd-pill-red{background:linear-gradient(180deg,#ff8a8a,#d63a3a)!important}
+.bd-pill.mod-active{outline:4px solid #fff;outline-offset:2px}
+.bd-panel{position:absolute!important;right:4%;top:6%;bottom:6%;width:min(560px,54%)!important;margin:0!important;z-index:4;
+  overflow:auto!important;background:rgba(255,255,255,.97);border-radius:18px;padding:14px 18px!important;
+  box-shadow:0 10px 30px rgba(0,0,0,.4);gap:8px;color:#222}
+.bd-panel>*{flex-shrink:0!important}   /* 內容比面板高時用捲的，不要把按鈕列擠成 0 高 */
+.bd-panel h3{margin:0 0 4px;font-size:20px}
+.bd-panel .widget-dropdown select{font-size:15px;height:36px;border-radius:10px}
+.bd-setrow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:14px}
+.bd-setlabel{font-weight:800;min-width:78px}
+.bd-seg{font-size:14px;padding:6px 14px;border-radius:999px;border:2px solid #ddd;background:#fff;cursor:pointer;color:#222}
+.bd-seg.on{background:#ffb703;border-color:#c98a00;font-weight:800}
+.bd-li{background:#fff8e6;border-radius:12px;padding:8px 12px;font-size:14px;line-height:1.5;color:#333}
+.bd-modelpick button{font-weight:bold;border-radius:999px!important;margin-right:4px!important}
 .bd-modelpick button.mod-active{background:#ffb703!important;box-shadow:inset 0 0 0 2px #c98a00!important}
-.bd-benchbtn{position:absolute!important;top:54px;right:12px;z-index:3;width:auto!important;margin:0!important;font-weight:bold!important;
-  border-radius:8px!important;background:rgba(255,255,255,.92)!important}
-.bd-benchbtn.mod-active{background:#ffb703!important}
-.bd-benchpanel{position:absolute!important;top:96px;left:4%;right:4%;bottom:12px;z-index:4;margin:0!important;overflow:auto;
-  background:rgba(255,255,255,.97);border-radius:14px;box-shadow:0 8px 30px rgba(0,0,0,.45);padding:4px 14px!important}
+.bd-ttsbtn{border-radius:999px!important;font-weight:bold!important}
+.bd-muted{color:#888;font-size:13px}
+/* 跑分表 */
 .bd-bench h3{margin:6px 0}
 .bd-bench table{border-collapse:collapse;width:100%;font-size:13px;margin:4px 0}
 .bd-bench th,.bd-bench td{border-bottom:1px solid #eee;padding:5px 8px;text-align:center;vertical-align:top}
@@ -131,59 +215,129 @@ GAME_CSS = """
 .bd-bench .bd-bar{height:6px;background:#ff9f1c;border-radius:3px;margin-top:4px}
 .bd-bench .bd-best{background:#e7f7ea;font-weight:bold}
 .bd-benchmeta{font-size:12px;color:#666;margin:2px 0}
-.bd-cam{background:#ffb703!important;border-color:#c98a00!important;font-weight:bold}
-.bd-stats{position:absolute;top:8px;left:8px;z-index:2;background:rgba(0,0,0,.62);color:#9ef7c8;font:12px/1.5 ui-monospace,monospace;padding:5px 9px;border-radius:8px;pointer-events:none;white-space:pre}
-.bendan-game{background:#fffdf8;border:2px solid #e9c46a;border-radius:16px;padding:10px 12px;color:#222;
-  max-width:1200px;box-sizing:border-box;font-family:-apple-system,'PingFang TC','Noto Sans TC','Microsoft JhengHei',sans-serif}
-.bendan-game.bendan-popped,.bendan-game:fullscreen{max-width:none;border:none;border-radius:0;min-height:100vh;overflow:auto}
-body.bendan-popup-body{overflow:auto!important;margin:0;background:#fffdf8!important;position:static!important}
-.bendan-main{display:flex!important;flex-flow:row wrap!important;gap:12px;align-items:flex-start}
-.bendan-left{flex:1 1 560px!important;min-width:320px}
-.bendan-right{flex:0 1 340px!important;min-width:260px;background:#fff;border:1px solid #eee2c6;border-radius:12px;padding:4px 10px}
-.bendan-controls,.bendan-inputrow{flex-wrap:wrap!important;gap:4px;align-items:center}
-.bendan-cmd{flex:1 1 220px!important;width:auto!important;min-width:180px}
-.bendan-cmd input{font-size:16px!important;height:38px!important;border-radius:8px!important}
-.bendan-inputrow .widget-button{height:38px;font-size:14px}
-.bendan-game .bendan-board{max-height:62vh}
-.bendan-popped .bendan-board,.bendan-game:fullscreen .bendan-board{max-height:70vh}
-.bd-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.bd-title{font-size:20px;font-weight:bold}
-.bd-btn{font-size:14px;padding:5px 10px;border-radius:8px;border:1px solid #bbb;background:#fff;cursor:pointer;margin-left:4px;color:#222}
-.bd-btn:hover{background:#fff3d6}
-.bd-only-popped{display:none}
-.bendan-popped .bd-only-popped{display:inline-block}
-.bendan-popped .bd-hide-popped{display:none}
+/* 🧪 測試模式 */
+.bd-panel-wide{width:min(780px,66%)!important}
+.bd-testctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.bd-testctl .widget-dropdown{width:auto!important;flex:1 1 220px}
+.bd-testbtn{border-radius:999px!important;font-weight:800!important;height:36px!important}
+.bd-test{display:flex;flex-direction:column;gap:8px;color:#222}
+.bd-t-head{font-weight:800;font-size:15px}
+.bd-t-model{background:#f6f7f9;border-radius:12px;padding:8px 12px}
+.bd-t-name{display:flex;align-items:center;gap:6px;font-weight:800;font-size:14px}
+.bd-t-state{margin-left:auto;font-weight:600;color:#555;font-size:13px}
+.bd-t-dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px}
+.bd-t-bar{height:8px;background:#e4e6ea;border-radius:4px;overflow:hidden;margin:6px 0 4px}
+.bd-t-bar>div{height:100%;background:#3fa535;border-radius:4px;transition:width .4s}
+.bd-t-cur{font-size:12px;color:#666;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bd-t-err{font-size:12px;color:#c1121f}
+.bd-chart svg{width:100%;height:auto;display:block;border-radius:12px;border:1px solid #eee}
+.bd-t-btns{display:flex;gap:8px;flex-wrap:wrap}
+.bd-t-btns a.bd-cardbtn{text-decoration:none;display:inline-block}
+.bd-t-extra th,.bd-t-extra td{color:#666}
+/* ---------- 遊戲畫面：3D 佔滿，HUD 疊在上面 ---------- */
+.bd-statew{display:none!important}
+.bd-3dwrap{position:absolute!important;inset:0;margin:0!important;width:auto!important;height:auto!important}
+.bd-3dwrap>.widget-html-content{height:100%}
+.bd-3dhost{position:absolute;inset:0;background:#cfd9e2}
+.bd-3dhost canvas{width:100%!important;height:100%!important;display:block;touch-action:none}
+.bd-3dbar,.bd-3dover{display:none!important}
+.bd-3dhint{position:absolute;left:50%;transform:translateX(-50%);top:58px;font-size:12px;color:#fff;background:rgba(0,0,0,.4);border-radius:999px;
+  padding:2px 10px;pointer-events:none;white-space:nowrap}
+.bd-3dmsg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;color:#334;font-size:16px;padding:40px}
+.bd-stats{position:absolute;top:58px;left:12px;z-index:2;background:rgba(0,0,0,.62);color:#9ef7c8;font:12px/1.5 ui-monospace,monospace;padding:5px 9px;border-radius:8px;pointer-events:none;white-space:pre}
+.bd-rec{display:none;position:absolute;left:12px;bottom:12px;font:bold 13px monospace;color:#ff4d4d;text-shadow:0 0 3px #000;pointer-events:none}
+.bd-cctv .bd-rec{display:block}
+.bd-cctv canvas{filter:grayscale(.45) contrast(1.15) brightness(1.05)}
+.bd-cctv:after{content:'';position:absolute;inset:0;pointer-events:none;
+  background:repeating-linear-gradient(0deg,rgba(0,0,0,.08) 0 2px,transparent 2px 4px),radial-gradient(ellipse at center,transparent 55%,rgba(0,0,0,.45))}
+.bd-recbadge{display:none;position:absolute;left:50%;transform:translateX(-50%);top:58px;font:bold 13px system-ui,sans-serif;color:#fff;
+  background:rgba(214,40,40,.85);border-radius:999px;padding:3px 12px;pointer-events:none;animation:bdblink 1.6s infinite}
+.bd-recdone{display:none;position:absolute;right:12px;bottom:110px;font-size:13px;background:rgba(255,255,255,.92);border-radius:10px;padding:4px 10px}
+.bd-recbtn .bd-rec-on{display:none}.bd-recording .bd-recbtn .bd-rec-on{display:inline}.bd-recording .bd-recbtn .bd-rec-off{display:none}
+.bd-recording .bd-menubtn{background:#d62828}
+/* 小標籤（左上、右上） */
+.bd-hudw{position:absolute!important;top:12px;left:12px;z-index:5;margin:0!important;width:auto!important;max-width:60%}
+.bd-statusw{position:absolute!important;top:12px;right:64px;z-index:5;margin:0!important;width:auto!important;max-width:46%}
+.bd-menuw{position:absolute!important;top:12px;right:12px;z-index:9;margin:0!important;width:auto!important;overflow:visible!important}
+.bd-menuw>.widget-html-content{overflow:visible}
+.bd-hud,.bd-chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.bd-chips{justify-content:flex-end}
+.bd-chip{display:inline-flex;align-items:center;gap:6px;background:rgba(15,29,43,.62);color:#fff;border-radius:999px;padding:6px 12px;
+  font-size:14px;font-weight:700;line-height:1.2;border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(6px);white-space:nowrap}
+.bd-chip-bad{background:rgba(214,40,40,.8)}
+.bd-chip-lv{color:#ffd166}
+.bd-chip-sub{font-weight:500;opacity:.8;font-size:12px}
+.bd-chipbtn{cursor:pointer;font-family:inherit;border-radius:999px!important}
+.bd-chipbtn:hover{background:rgba(15,29,43,.85)}
+.bd-menubtn{width:42px;justify-content:center;padding:6px 0;font-size:17px}
+.bd-menu{position:relative}
+.bd-menulist{display:none;position:absolute;right:0;top:44px;min-width:210px;background:rgba(15,29,43,.94);border-radius:14px;padding:6px;
+  box-shadow:0 10px 26px rgba(0,0,0,.4);backdrop-filter:blur(8px)}
+.bd-menu-open .bd-menulist{display:block}
+.bd-mi{display:block;width:100%;text-align:left;background:none;border:0;color:#fff;padding:9px 12px;border-radius:9px;font-size:14px;
+  cursor:pointer;font-family:inherit}
+.bd-mi:hover{background:rgba(255,255,255,.14)}
+.bd-only-popped{display:none!important}
+.bendan-popped .bd-only-popped{display:block!important}
+.bendan-popped .bd-hide-popped{display:none!important}
+/* 對話框：只顯示最後一句 */
+.bd-dlgw{position:absolute!important;left:50%;bottom:72px;transform:translateX(-50%);width:min(780px,84%)!important;z-index:5;
+  margin:0!important;pointer-events:none}
+.bd-dlg{background:rgba(10,14,20,.62);color:#fff;border-radius:16px;padding:6px 20px 10px;text-align:center;backdrop-filter:blur(4px);
+  box-shadow:0 6px 20px rgba(0,0,0,.25)}
+.bd-dlg-name{font-size:12px;font-weight:800;color:#ffd166;margin-bottom:1px}
+.bd-dlg-text{font-size:max(16px,1.75cqw);font-weight:700;line-height:1.4;text-shadow:0 2px 4px rgba(0,0,0,.5)}
+/* 輸入列：淡淡的，電腦內建聽寫會把話打進這裡 */
+.bd-inputbar{position:absolute!important;left:50%;bottom:16px;transform:translateX(-50%);width:min(780px,84%)!important;z-index:6;
+  margin:0!important;gap:6px;align-items:center;background:rgba(10,14,20,.3);border-radius:999px;padding:5px 6px!important;
+  backdrop-filter:blur(4px);opacity:.82;transition:opacity .2s}
+.bd-inputbar:hover,.bd-inputbar:focus-within{opacity:1}
+.bd-inputbar .bendan-cmd{flex:1 1 auto!important;width:auto!important;margin:0!important}
+.bd-inputbar .bendan-cmd input{background:rgba(255,255,255,.16)!important;color:#fff!important;border:1px solid rgba(255,255,255,.28)!important;
+  border-radius:999px!important;height:40px!important;font-size:16px!important;padding:0 16px!important}
+.bd-inputbar .bendan-cmd input::placeholder{color:rgba(255,255,255,.62)}
+.bd-inputbar .widget-button{height:40px!important;border-radius:999px!important;margin:0!important;font-weight:bold}
+.bd-inputbar .widget-html{margin:0!important}
+.bendan-send{width:48px!important;background:rgba(255,255,255,.85)!important}
+.bendan-stop{width:76px!important}
+.bd-mic{font-size:19px;height:40px;width:44px;border-radius:999px!important;border:1px solid rgba(255,255,255,.3);background:rgba(255,255,255,.16);cursor:pointer}
+.bd-mic.on{background:#ffe3e3;border-color:#e63946;animation:bdpulse 1s infinite}
+@keyframes bdpulse{50%{transform:scale(1.1)}}
+/* 📜 紀錄（右側，預設收起來） */
+.bd-logw{position:absolute!important;top:60px;right:12px;bottom:150px;width:min(380px,42%)!important;z-index:7;margin:0!important;
+  display:none!important;overflow:auto!important;background:rgba(255,253,247,.96);border-radius:14px;padding:8px 12px!important;
+  box-shadow:0 8px 24px rgba(0,0,0,.3)}
+.bd-log-open .bd-logw{display:block!important}
+.bd-log-h{font-weight:800;margin:6px 0 2px;font-size:14px}
+/* 結算卡片、說明面板 */
+.bd-resultw{position:absolute!important;left:50%;top:46%;transform:translate(-50%,-50%);z-index:8;margin:0!important;width:min(520px,92%)!important}
+.bd-result{background:rgba(255,253,247,.97);border-radius:20px;padding:16px 20px;box-shadow:0 14px 40px rgba(0,0,0,.45);border:4px solid #2a9d8f}
+.bd-result-fail{border-color:#d62828}
+.bd-res-title{font-size:26px;font-weight:900;color:#2a9d8f}
+.bd-result-fail .bd-res-title{color:#d62828}
+.bd-res-stars{font-size:26px}
+.bd-res-reason{font-size:15px;font-weight:700;margin:2px 0}
+.bd-res-line{font-size:15px;margin:6px 0}
+.bd-res-table{font-size:13px;border-collapse:collapse;width:100%}
+.bd-res-table td{padding:2px 4px;border-bottom:1px dashed #eadfc8}
+.bd-res-table td:last-child{text-align:right}
+.bd-res-quote,.bd-res-ach{font-size:13px;color:#555;margin-top:6px}
+.bd-res-btns{display:flex;gap:8px;justify-content:center;margin-top:12px;flex-wrap:wrap}
+.bd-cardbtn{font-size:15px;font-weight:800;padding:8px 16px;border-radius:999px;border:2px solid #ccc;background:#fff;cursor:pointer;color:#222}
+.bd-cardbtn-go{background:linear-gradient(180deg,#8be26a,#3fa535);color:#fff;border-color:#fff}
+.bd-extraw{position:absolute!important;left:50%;top:50%;transform:translate(-50%,-50%);width:min(760px,90%)!important;max-height:80%;
+  overflow:auto!important;z-index:9;margin:0!important;background:#fffdf7;border-radius:16px;padding:12px 16px!important;
+  box-shadow:0 14px 40px rgba(0,0,0,.45);color:#222}
+.bd-extra-close{float:right}
 .bd-toast{display:none;position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:10000;width:min(760px,92vw);
   background:#fff3cd;border:1px solid #f0ad4e;border-radius:12px;padding:10px 14px;font-size:13px;line-height:1.7;
   color:#222;box-shadow:0 8px 24px rgba(0,0,0,.18)}
-.bd-mic{font-size:20px;height:38px;width:46px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer}
-.bd-mic.on{background:#ffe3e3;border-color:#e63946;animation:bdpulse 1s infinite}
-.bd-micbox{display:flex;align-items:center;gap:4px;font-size:11px;color:#666}
-@keyframes bdpulse{50%{transform:scale(1.1)}}
+.bd-btn{font-size:14px;padding:5px 10px;border-radius:8px;border:1px solid #bbb;background:#fff;cursor:pointer;margin-left:4px;color:#222}
 .bd-thinking i{animation:bdblink 1.2s infinite;font-style:normal;font-weight:bold}
 .bd-thinking i:nth-child(2){animation-delay:.2s}.bd-thinking i:nth-child(3){animation-delay:.4s}
 .bd-blink{animation:bdblink .8s infinite}
 @keyframes bdblink{0%,100%{opacity:.15}50%{opacity:1}}
-.bd-placeholder{padding:14px;border:2px dashed #e9c46a;border-radius:12px;background:#fffdf0;font-size:15px;color:#222}
 .bendan-game [data-cmd]{cursor:pointer}.bendan-game [data-cmd]:hover{text-decoration:underline}
-.bd-keys{font-size:11px;color:#888;margin:2px 0 4px}
-.bd-3dhost{position:relative;width:100%;min-height:120px}
-.bd-3dhost canvas{width:100%!important;height:auto!important;border-radius:12px;display:block;touch-action:none}
-.bd-3dbar{position:absolute;top:8px;right:8px;display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
-.bd-3dbar .bd-btn{background:rgba(255,255,255,.88);font-size:13px;padding:4px 8px}
-.bd-3dbar .bd-btn.on{background:#ffb703;border-color:#c98a00;font-weight:bold}
-.bd-3dhint{position:absolute;left:10px;bottom:8px;font-size:11px;color:#fff;background:rgba(0,0,0,.35);border-radius:6px;padding:1px 6px;pointer-events:none}
-.bd-rec{display:none;position:absolute;left:12px;top:10px;font:bold 13px monospace;color:#ff4d4d;text-shadow:0 0 3px #000;pointer-events:none}
-.bd-cctv .bd-rec{display:block}
-.bd-cctv canvas{filter:grayscale(.45) contrast(1.15) brightness(1.05)}
-.bd-cctv:after{content:'';position:absolute;inset:0;border-radius:12px;pointer-events:none;
-  background:repeating-linear-gradient(0deg,rgba(0,0,0,.08) 0 2px,transparent 2px 4px),radial-gradient(ellipse at center,transparent 55%,rgba(0,0,0,.45))}
-.bd-3dover{display:none;position:absolute;left:0;right:0;top:42%;text-align:center;font-size:40px;font-weight:bold;
-  color:#2a9d8f;background:rgba(255,255,255,.85);padding:6px 0}
-.bd-3dmsg{padding:40px;text-align:center;color:#666}
-.bd-recbadge{display:none;position:absolute;right:10px;top:10px;font:bold 13px system-ui,sans-serif;color:#fff;background:rgba(214,40,40,.85);border-radius:8px;padding:3px 9px;pointer-events:none;animation:bdblink 1.6s infinite}
-.bd-recdone{display:none;position:absolute;right:10px;bottom:8px;font-size:13px;background:rgba(255,255,255,.92);border-radius:8px;padding:3px 9px}
-.bd-recbtn .bd-rec-on{display:none}.bd-recording .bd-recbtn .bd-rec-on{display:inline}.bd-recording .bd-recbtn .bd-rec-off{display:none}.bd-recording .bd-recbtn{background:#d62828;color:#fff;border-color:#9b1c1c}
 kbd{border:1px solid #bbb;border-bottom-width:2px;border-radius:4px;padding:0 4px;font-size:11px;background:#fafafa}
 """
 
@@ -215,6 +369,56 @@ var tries = 0;
     i.value = ''; i.dispatchEvent(new Event('change', { bubbles: true }));
     i.value = v; i.dispatchEvent(new Event('change', { bubbles: true }));
   }
+  // HTML 按鈕 → Python：寫進隱藏的文字框（.bendan-act），Python 的 _on_act 會收到
+  function py(name, arg) {
+    var box = q('.bendan-act input'); if (!box) return;
+    box.value = JSON.stringify({ a: name, v: arg === undefined ? null : arg, id: Date.now() + Math.random() });
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  function menu(open) { root.classList.toggle('bd-menu-open', open === undefined ? !root.classList.contains('bd-menu-open') : open); }
+  // 畫質：存在 localStorage，3D 載入後套用；設定面板上標出現在用的是哪一個
+  function quality() {        // 回傳 [模式, 目前那一級]：模式是 auto（自動）或 low／mid／high
+    var b = root.__bendan3d;
+    if (b && b.perf) { var p = b.perf(); return [p.mode || p.quality, p.quality]; }
+    try { var k = localStorage.getItem('bendan-quality') || 'auto'; return [k, k === 'auto' ? '' : k]; } catch (err) { return ['auto', '']; }
+  }
+  var QNAME = { low: '低', mid: '中', high: '高' };
+  function markQuality() {
+    var cur = quality();
+    root.querySelectorAll('[data-q]').forEach(function (b) {
+      var k = b.getAttribute('data-q');
+      b.classList.toggle('on', k === cur[0]);
+      if (k === 'auto') b.textContent = cur[0] === 'auto' && cur[1] ? '自動（' + QNAME[cur[1]] + '）' : '自動';
+    });
+  }
+  function setQuality(k) {
+    try { localStorage.setItem('bendan-quality', k); } catch (err) { }
+    var b = root.__bendan3d; if (b && b.setQuality) b.setQuality(k);
+    markQuality();
+  }
+  root.__bendanMarkQuality = markQuality;
+  setTimeout(markQuality, 300);
+  // 🧪 測試結果：把長條圖（SVG）畫到 canvas，存成 PNG（彈出視窗裡也能用：用元素自己的 document／window）
+  function saveChart(btn) {
+    var box = btn.closest('.bd-test'), svg = box && box.querySelector('.bd-chart svg');
+    if (!svg) return;
+    var doc = root.ownerDocument, win = doc.defaultView || window;
+    var w = +svg.getAttribute('width') || 720, h = +svg.getAttribute('height') || 400, k = 2;
+    var img = new win.Image();
+    img.onload = function () {
+      var c = doc.createElement('canvas'); c.width = w * k; c.height = h * k;
+      var g = c.getContext('2d'); g.scale(k, k); g.drawImage(img, 0, 0, w, h);
+      c.toBlob(function (blob) {
+        var a = doc.createElement('a'); a.href = win.URL.createObjectURL(blob);
+        a.download = btn.getAttribute('data-name') || 'bendan_test.png';
+        doc.body.appendChild(a); a.click();
+        setTimeout(function () { win.URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+        toast('💾 圖片下載好了。', 3000);
+      }, 'image/png');
+    };
+    img.onerror = function () { toast('存圖片失敗：可以直接在圖上按右鍵「另存圖片」。', 6000); };
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+  }
 
   root.addEventListener('keydown', function (e) {
     var i = input();
@@ -226,35 +430,50 @@ var tries = 0;
       if (e.key === 'ArrowUp' && hist.length) { e.preventDefault(); hpos = Math.max(0, hpos - 1); i.value = hist[hpos]; return; }
       if (e.key === 'ArrowDown' && hist.length) { e.preventDefault(); hpos = Math.min(hist.length, hpos + 1); i.value = hist[hpos] || ''; return; }
     }
-    if (e.key === 'Escape') { e.preventDefault(); clickBtn('bendan-stop'); }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (root.classList.contains('bd-menu-open')) { menu(false); return; }
+      clickBtn('bendan-stop');
+    }
   }, true);
 
+  var PY_ACTS = { back: 1, reset: 1, next: 1, home: 1, info: 1, 'close-extra': 1, tts: 1 };
   root.addEventListener('click', function (e) {
     var a = e.target.closest('[data-act]');
-    if (a) {
-      var act = a.getAttribute('data-act');
-      if (act === 'popout') popout();
-      else if (act === 'dock') dock(false);
-      else if (act === 'fullscreen') fullscreen();
-      else if (act === 'cam') { var b3 = root.__bendan3d; if (b3 && b3.cycleCam) b3.cycleCam(); }
-      else if (act === 'quality') { var b4 = root.__bendan3d; if (b4 && b4.cycleQuality) b4.cycleQuality(); }
-      else if (act === 'stats') { var b5 = root.__bendan3d; if (b5 && b5.toggleStats) b5.toggleStats(); }
-      else if (act === 'rec') { var b6 = root.__bendan3d; if (b6 && b6.toggleRec) b6.toggleRec(); else toast('🎬 3D 畫面還沒載入好，等一下再按。', 5000); }
-      else if (act === 'mic') { if (micMode() !== 'whisper') mic(a); }
-      else if (act === 'close-toast') { var t = q('.bd-toast'); if (t) t.style.display = 'none'; }
+    if (!a) {
+      if (!e.target.closest('.bd-menu')) menu(false);              // 點選單外面：關掉選單
+      var c = e.target.closest('[data-cmd]');
+      if (c) { var i = input(); if (i) { i.value = c.getAttribute('data-cmd'); i.focus(); } }
       return;
     }
-    var c = e.target.closest('[data-cmd]');
-    if (c) { var i = input(); if (i) { i.value = c.getAttribute('data-cmd'); i.focus(); } }
+    var act = a.getAttribute('data-act');
+    if (act !== 'menu' && a.closest('.bd-menulist')) menu(false);   // 選了選單裡的東西就收起來
+    if (PY_ACTS[act]) { py(act); return; }
+    if (act === 'menu') menu();
+    else if (act === 'log') root.classList.toggle('bd-log-open');
+    else if (act === 'popout') popout();
+    else if (act === 'inline') { root.classList.add('bd-inline'); setTimeout(function () { var i = input(); if (i) i.focus(); }, 200); }
+    else if (act === 'dock') dock(false);
+    else if (act === 'fullscreen') fullscreen();
+    else if (act === 'cam') { var b3 = root.__bendan3d; if (b3 && b3.cycleCam) b3.cycleCam(); }
+    else if (act === 'quality') { var b4 = root.__bendan3d; if (b4 && b4.cycleQuality) b4.cycleQuality(); markQuality(); }
+    else if (act === 'quality-set') setQuality(a.getAttribute('data-q'));
+    else if (act === 'stats') { var b5 = root.__bendan3d; if (b5 && b5.toggleStats) b5.toggleStats(); }
+    else if (act === 'rec') { var b6 = root.__bendan3d; if (b6 && b6.toggleRec) b6.toggleRec(); else toast('🎬 3D 畫面還沒載入好，等一下再按。', 5000); }
+    else if (act === 'mic') { if (micMode() !== 'whisper') mic(a); }
+    else if (act === 'close-toast') { var t = q('.bd-toast'); if (t) t.style.display = 'none'; }
+    else if (act === 'save-chart') saveChart(a);
   });
 
   function popout() {
     if (root.__win && !root.__win.closed) { root.__win.focus(); return; }
-    var w = window.open('', '', 'width=1240,height=920');
-    if (!w) { toast('😵 彈出視窗被瀏覽器擋住了：點網址列右邊「已封鎖彈出式視窗」的圖示 → 一律允許，再按一次。', 10000); return; }
+    var sw = (window.screen && window.screen.availWidth) || 1400, sh = (window.screen && window.screen.availHeight) || 900;
+    var w = window.open('', '', 'width=' + Math.min(1440, sw) + ',height=' + Math.min(900, sh));
+    if (!w) { toast('😵 遊戲視窗被瀏覽器擋住了：點網址列右邊「已封鎖彈出式視窗」的圖示 → 一律允許，再按一次。也可以按「在這裡玩」。', 12000); return; }
     var d = w.document;
     d.open();
-    d.write('<!doctype html><html><head><meta charset="utf-8"><title>🧹 笨笨掃地機</title></head><body></body></html>');
+    d.write('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+            '<title>笨笨掃地機</title></head><body></body></html>');
     d.close();
     document.querySelectorAll('style, link[rel="stylesheet"]').forEach(function (n) {
       var c = n.cloneNode(true); if (n.tagName === 'LINK') c.href = n.href; d.head.appendChild(c);
@@ -280,6 +499,7 @@ var tries = 0;
     root.parentNode.insertBefore(ph, root);
     d.body.appendChild(root);
     root.classList.add('bendan-popped');
+    root.classList.remove('bd-inline');
     root.__win = w;
     w.addEventListener('pagehide', function () { dock(true); });
     window.addEventListener('beforeunload', function () { try { w.close(); } catch (err) {} });
@@ -289,7 +509,8 @@ var tries = 0;
     var w = root.__win; root.__win = null;
     if (ph && ph.isConnected) { ph.parentNode.insertBefore(root, ph); ph.remove(); }
     ph = null;
-    root.classList.remove('bendan-popped');
+    root.classList.remove('bendan-popped', 'bd-menu-open');
+    if (!fromClose) root.classList.add('bd-inline');            // 按「拉回 Notebook」：在 Notebook 裡繼續玩
     if (!fromClose && w && !w.closed) w.close();
   }
   function fullscreen() {
@@ -496,7 +717,7 @@ var tries = 0;
   botSync();
 
 /*SCENE3D*/
-  setTimeout(function () { var i = input(); if (i && !root.__win) i.focus(); }, 400);
+  
 })();
 """
 
@@ -510,20 +731,20 @@ def _js_loader():
 
 
 def mic_html(stt_label=""):
-    """🎤 按鈕。有 Whisper 時 data-stt="whisper"（按住說話），否則用瀏覽器的語音辨識。"""
+    """🎤 按鈕。有 Whisper 時 data-stt="whisper"（按住說話），否則用瀏覽器的語音辨識（課程伺服器是 http，會提示改用電腦聽寫）。"""
     if stt_label:
         mode, tip = "whisper", f"按住說話、放開送出（只點一下＝開始，再點一下結束）｜{stt_label}"
     else:
-        mode, tip = "browser", "語音輸入（按一下開始說話）｜這台電腦沒有 Whisper，改用瀏覽器的語音辨識"
-    return (f"<div class='bd-micbox'><button class='bd-mic' data-act='mic' data-stt='{mode}' "
-            f"title='{html.escape(tip, quote=True)}'>🎤</button>"
-            "<label title='辨識完自動送出（取消的話會先放進輸入框，讓你改一改再按 Enter）'>"
-            "<input type='checkbox' class='bd-autosend' checked>自動送出</label></div>")
+        mode, tip = ("browser", "語音輸入（這台電腦沒有 Whisper，改用瀏覽器的語音辨識）。課程伺服器是 http，瀏覽器不給麥克風："
+                     "請用電腦內建聽寫（Mac 按兩下 fn、Windows 按 Win+H）")
+    return (f"<button class='bd-mic' data-act='mic' data-stt='{mode}' "
+            f"title='{html.escape(tip, quote=True)}'>🎤</button>")
 
 
 MIC_HTML = mic_html()
 CLOSE_POPUP = ("<img src='data:,' alt='' style='display:none' onerror=\"var r=this.closest('.bendan-game');"
                "if(r&&r.classList.contains('bendan-popped'))window.close();\">")
+INPUT_HINT = "跟笨笨說話，按 Enter 送出（用電腦聽寫：Mac 按兩下 fn、Windows 按 Win+H）"
 
 
 class WidgetGame:
@@ -545,113 +766,142 @@ class WidgetGame:
         self.closed = False
         self.stt = stt                              # 語音辨識後端（bendan.voice）；None＝用瀏覽器的語音辨識
         self.stt_future = None
+        H = lambda cls, value="": self._html(cls, value)   # noqa: E731
 
         self.js = W.HTML(_js_loader())
-        self.head = W.HTML()
-        self.board = W.HTML()
-        self.board3d = W.HTML("<div class='bd-3dhost'></div>")   # Three.js 畫在這裡（v8 起是唯一的遊戲畫面）
-        from ..render.assets3d import assets_html
-        self.assets3d = W.HTML(assets_html(), layout=W.Layout(display="none"))   # 3D 素材包（家具、寵物），一開始就送
-        self.side = W.HTML()
-        self.bubble = W.HTML()
-        self.history = W.HTML()
-        self.keys = W.HTML("<div class='bd-keys'><kbd>Enter</kbd> 送出　<kbd>Esc</kbd> 停！　<kbd>↑</kbd><kbd>↓</kbd> "
-                           "叫出之前的指令　點紀錄裡的指令可以放回輸入框</div>")
-        self.extra = W.HTML()
-        self.cmd = W.Text(placeholder="跟笨笨說話，按 Enter 送出（例如：請往前走一公尺然後吸）", continuous_update=False)
-        self.btn_send = W.Button(description="送出", button_style="primary", layout=W.Layout(width="64px"))
-        self.mic = W.HTML(mic_html(getattr(stt, "label", "") if stt else ""))
-        self.audio_in = W.Text(continuous_update=False, layout=W.Layout(display="none"))   # 瀏覽器錄音 → Python
-        self.btn_stop = W.Button(description="✋ 停！", button_style="danger", tooltip="鍵盤 Esc 也可以",
-                                 layout=W.Layout(width="82px"))
-        self.btn_home = W.Button(description="🔋 回充", layout=W.Layout(width="82px"))
-        self.btn_coax = W.Button(description="💗 哄一下", button_style="warning", layout=W.Layout(width="92px"))
-        self.dd_level = W.Dropdown(options=self._level_options(), value=level, description="🗺️ 選關",
-                                   style={"description_width": "64px"}, layout=W.Layout(width="auto"))
-        self.cover = W.HTML(cover_html())
+        self.launch = H("bd-launch", LAUNCH_HTML)
+        # ---- 主畫面 ----
+        self.cover = H("bd-coverbox", cover_html())
+        self.btn_play = self._pill("🎮 遊戲", "green", "開始玩選好的關卡（關卡、模型在 ⚙️ 設定）")
+        self.btn_test = self._pill("🧪 測試", "yellow", "讓三個模型自己跑同一套題目，比較 AI 的能力", toggle=True)
+        self.btn_settings = self._pill("⚙️ 設定", "orange", "選關、選模型、畫質、聲音", toggle=True)
+        self.btn_quit = self._pill("結束", "red", "關掉遊戲")
+        self.btn_start = self.btn_play                # 舊名字（測試、Notebook 範例用）
+        self.dd_level = W.Dropdown(options=self._level_options(), value=level, description="🗺️ 關卡",
+                                   style={"description_width": "64px"}, layout=W.Layout(width="100%"))
         self.level_info = W.HTML()
-        self.btn_start = W.Button(description="▶ 開始遊戲", tooltip="開始玩左上角選的這一關")
-        self.btn_back = W.Button(description="⬅ 返回", tooltip="回主畫面（選關）", layout=W.Layout(width="86px"))
         self.course = llm.on_course_server() and not llm.STATE.use_fake      # 課程伺服器：三個模型可以選
         if self.course and llm.STATE.model not in llm.COURSE_MODELS:
             llm.set_model("qwen2.5:7b")
-        opts = ([(f"🧠 {label}", key) for key, label in llm.COURSE_MODELS.items()] if self.course
-                else [(f"🧠 {llm.model_name()}", llm.STATE.model)])
+        opts = ([(label, key) for key, label in llm.COURSE_MODELS.items()] if self.course
+                else [(llm.model_name(), llm.STATE.model)])
         self.model_pick = W.ToggleButtons(options=opts, value=llm.STATE.model if self.course else opts[0][1],
                                           tooltips=[o[1] for o in opts], style={"button_width": "auto"},
                                           disabled=not self.course)
-        self.btn_bench = W.ToggleButton(description="📊 模型跑分", tooltip="看三個模型的跑分")
-        self.bench_panel = W.HTML(layout=W.Layout(display="none"))
-        self.tb_mode = W.ToggleButtons(options=[("賣蠢", "silly"), ("正經", "serious")], value=mode,
-                                       style={"button_width": "56px"}, tooltips=["賣蠢模式", "正經模式（對照組）"])
-        self.btn_reset = W.Button(description="↺ 重來", layout=W.Layout(width="74px"))
-        self.btn_info = W.ToggleButton(description="📋 成就／說明", tooltip="成就與指令說明",
-                                       layout=W.Layout(width="120px"))
-        self.btn_quit = W.Button(description="結束", layout=W.Layout(width="60px"))
-        self.tb_tts = W.ToggleButton(value=tts, description="🔊", tooltip="笨笨說話（用瀏覽器語音唸出笨笨的回答）",
-                                     layout=W.Layout(width="48px"))
+        self.model_pick.add_class("bd-modelpick")
+        self.tb_tts = W.ToggleButton(value=tts, description="🔊 笨笨說話、音效", tooltip="用瀏覽器語音唸出笨笨的回答，加上音效",
+                                     layout=W.Layout(width="auto"))
+        self.tb_tts.add_class("bd-ttsbtn")
+        self.settings_panel = W.VBox([
+            H("", "<h3>⚙️ 設定</h3>"), self.dd_level, self.level_info,
+            H("", "<div class='bd-setrow'><span class='bd-setlabel'>🧠 笨笨的大腦</span></div>"), self.model_pick,
+            H("", QUALITY_HTML), self.tb_tts])
+        self.btn_bench = self.btn_test                # 舊名字：📊 模型跑分 → 🧪 測試
+        self.test_run, self.test_shown = None, None
+        self.dd_test_scope = W.Dropdown(options=[("完整：第 0–10 關（約 5–10 分鐘）", "full"),
+                                                 ("快速：第 0–4 關（約 2–4 分鐘）", "quick")], value="full")
+        self.btn_test_run = W.Button(description="▶ 開始測試", button_style="success", tooltip="三個模型同時在背景跑同一套題目")
+        self.btn_test_stop = W.Button(description="⏹ 停止", tooltip="做完手上這一題就停", disabled=True)
+        self.dd_test_hist = W.Dropdown(options=[], description="📂 紀錄", style={"description_width": "52px"},
+                                       layout=W.Layout(width="100%"))
+        self.bench_panel = W.HTML()                   # 進度或結果（舊名字沿用）
+        models = "、".join(testmode.label_of(m) for m in testmode.default_models())
+        self.test_panel = W.VBox([
+            H("", "<h3>🧪 測試模式</h3><div class='bd-muted'>讓 AI 模型自己跑同一套題目（純能力：正經人設、沒有恍神、"
+                  f"沒有突發事件、護欄關閉），比較照做率、任務完成率、守規則率。模型：{html.escape(models)}。</div>"),
+            W.HBox([self.dd_test_scope, self.btn_test_run, self.btn_test_stop]), self.dd_test_hist, self.bench_panel])
+        menucol = W.VBox([self.btn_play, self.btn_test, self.btn_settings, self.btn_quit])
+        self.title_screen = W.Box([self.cover, menucol, self.settings_panel, self.test_panel])
+        # ---- 遊戲畫面 ----
+        self.board = H("bd-statew")                              # 3D 世界狀態：會動的部分（隱藏的小 JSON，每次重畫）
+        self.board_static = H("bd-statew")                       # 3D 世界狀態：地圖、牆、家具（一關只送一次）
+        self._static_key = None
+        self.board3d = H("bd-3dwrap", "<div class='bd-3dhost'></div>")   # Three.js 畫在這裡，佔滿整個畫面
+        from ..render.assets3d import assets_html
+        self.assets3d = W.HTML(assets_html(), layout=W.Layout(display="none"))   # 3D 素材包（家具、寵物），一開始就送
+        self.head = H("bd-hudw")                                 # 左上：返回、關卡名稱
+        self.status = H("bd-statusw")                            # 右上：受損、步數、灰塵
+        self.menu = H("bd-menuw", menu_html(tts))                # 右上：⚙️ 選單
+        self.bubble = H("bd-dlgw")                               # 下方：笨笨最後一句話
+        self.side = H("bd-logw")                                 # 📜 紀錄（預設收起來）
+        self.result = H("bd-resultw")                            # 結算卡片
+        self.extra = H("bd-extraw")                              # 成就／說明、斜線指令的輸出
+        self.result.layout.display = self.extra.layout.display = "none"
+        self.cmd = W.Text(placeholder=INPUT_HINT, continuous_update=False)
+        self.btn_send = W.Button(description="➤", tooltip="送出（Enter）")
+        self.mic = W.HTML(mic_html(getattr(stt, "label", "") if stt else ""))
+        self.btn_stop = W.Button(description="✋ 停", button_style="danger", tooltip="緊急煞車（鍵盤 Esc 也可以）")
+        inputbar = W.HBox([self.cmd, self.btn_send, self.mic, self.btn_stop])
+        self.game_screen = W.Box([self.board_static, self.board, self.board3d, self.head, self.status, self.bubble, inputbar,
+                                  self.side, self.result, self.extra, self.menu])
+        self.stage = W.Box([self.title_screen, self.game_screen])
+        # ---- 隱藏的通道 ----
+        self.audio_in = W.Text(continuous_update=False, layout=W.Layout(display="none"))   # 瀏覽器錄音 → Python
+        self.act_in = W.Text(continuous_update=False, layout=W.Layout(display="none"))     # HTML 按鈕 → Python
         self.botw = W.HTML(layout=W.Layout(display="none"))     # 笨笨的即時狀態（前端連續移動＋朗讀用）
 
-        self.cmd.add_class("bendan-cmd")
-        self.audio_in.add_class("bendan-audio")
+        for w, cls in ((self.cmd, "bendan-cmd"), (self.audio_in, "bendan-audio"), (self.act_in, "bendan-act"),
+                       (self.btn_send, "bendan-send"), (self.btn_stop, "bendan-stop"), (inputbar, "bd-inputbar"),
+                       (menucol, "bd-menucol"), (self.settings_panel, "bd-panel"), (self.test_panel, "bd-panel"),
+                       (self.test_panel, "bd-panel-wide"), (self.test_panel.children[1], "bd-testctl"),
+                       (self.btn_test_run, "bd-testbtn"), (self.btn_test_stop, "bd-testbtn"),
+                       (self.title_screen, "bd-titlescreen"), (self.game_screen, "bd-gamescreen"),
+                       (self.stage, "bendan-stage")):
+            w.add_class(cls)
+        self.settings_panel.layout.display = self.test_panel.layout.display = "none"
+
         self.audio_in.observe(self._on_audio, names="value")
-        self.btn_send.add_class("bendan-send")
-        self.btn_stop.add_class("bendan-stop")
+        self.act_in.observe(self._on_act, names="value")
         self.cmd.observe(self._on_cmd, names="value")
         self.btn_send.on_click(lambda _: self._take_input())
         self.btn_stop.on_click(self._on_stop)
-        self.btn_home.on_click(self._on_home)
-        self.btn_coax.on_click(self._on_coax)
         self.dd_level.observe(self._on_level, names="value")
-        self.btn_start.on_click(self._on_start)
-        self.model_pick.observe(self._on_model, names="value")
-        self.btn_bench.observe(self._on_bench, names="value")
-        self.btn_back.on_click(self._on_back)
-        self.tb_mode.observe(self._on_mode, names="value")
-        self.btn_reset.on_click(lambda _: self._reset(self.session.game.level_id))
-        self.btn_info.observe(self._on_info, names="value")
-        self.tb_tts.observe(lambda _: setattr(self, "dirty", True), names="value")
+        self.btn_play.on_click(self._on_start)
+        self.btn_test.observe(self._on_test, names="value")
+        self.btn_settings.observe(self._on_settings, names="value")
+        self.btn_test_run.on_click(self._on_test_run)
+        self.btn_test_stop.on_click(lambda _: self.test_run and self.test_run.stop())
+        self.dd_test_hist.observe(self._on_test_hist, names="value")
         self.btn_quit.on_click(lambda _: self.quit())
+        self.model_pick.observe(self._on_model, names="value")
+        self.tb_tts.observe(self._on_tts, names="value")
 
-        controls = W.HBox([self.tb_mode, self.tb_tts, self.btn_reset, self.btn_info, self.btn_quit])
-        inputrow = W.HBox([self.cmd, self.btn_send, self.mic, self.btn_stop, self.btn_home, self.btn_coax])
-        left = W.VBox([self.board, self.board3d, self.bubble, inputrow, self.keys, self.history])
-        right = W.VBox([self.side])
-        main = W.HBox([left, right])
-        topbar = W.HBox([self.btn_back, self.head])
-        self.title_screen = W.Box([self.cover, self.dd_level, self.level_info, self.btn_start, self.model_pick,
-                                   self.btn_bench, self.bench_panel])
-        self.game_screen = W.VBox([topbar, controls, main, self.extra])
-        for w, cls in ((controls, "bendan-controls"), (inputrow, "bendan-inputrow"), (left, "bendan-left"),
-                       (right, "bendan-right"), (main, "bendan-main"), (topbar, "bd-topbar"),
-                       (self.title_screen, "bd-titlescreen"), (self.cover, "bd-coverbox"), (self.dd_level, "bd-levelpick"),
-                       (self.level_info, "bd-levelinfo"), (self.btn_start, "bd-start"), (self.btn_back, "bd-back"),
-                       (self.model_pick, "bd-modelpick"), (self.btn_bench, "bd-benchbtn"),
-                       (self.bench_panel, "bd-benchpanel")):
-            w.add_class(cls)
-        self.box = W.VBox([self.js, self.title_screen, self.game_screen, self.audio_in, self.assets3d, self.botw])
+        self.box = W.VBox([self.js, self.launch, self.stage, self.audio_in, self.act_in, self.assets3d, self.botw])
         self.box.add_class("bendan-game")
-        self._controls = [self.cmd, self.btn_send, self.btn_stop, self.btn_home, self.btn_coax, self.dd_level,
-                          self.tb_mode, self.tb_tts, self.btn_reset, self.btn_info, self.btn_quit, self.btn_start,
-                          self.btn_back, self.model_pick, self.btn_bench]
+        self._controls = [self.cmd, self.btn_send, self.btn_stop, self.dd_level, self.tb_tts, self.btn_play,
+                          self.btn_test, self.btn_settings, self.btn_quit, self.model_pick]
         self._show_title(True)
         self.alive = threading.Event()
         self.alive.set()
+        self._wake = threading.Event()        # v10：模型回覆（或串流的 say）一到就叫醒背景迴圈，不用等下一個 tick
         self._render(force=True)
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
+
+    def _html(self, cls, value=""):
+        w = self.W.HTML(value)
+        if cls:
+            w.add_class(cls)
+        return w
+
+    def _pill(self, text, color, tip, toggle=False):
+        W = self.W
+        w = (W.ToggleButton if toggle else W.Button)(description=text, tooltip=tip)
+        w.add_class("bd-pill")
+        w.add_class(f"bd-pill-{color}")
+        return w
 
     def _talk(self, text):
         """笨笨說的話：顯示在對話框；開著 🔊 時前端也會用語音唸出來（系統訊息用 self.say，不會唸）。"""
         self.say = text
         self.say_n += 1
 
-    def _bot_html(self, mood):
+    def _bot_html(self):
         """笨笨的即時狀態（小小的 JSON）：前端用它畫連續移動（每格 30 幀）和朗讀笨笨說的話。"""
         s, g = self.session, self.session.game
         st = {"x": g.pos[0], "y": g.pos[1], "f": g.facing, "tick": self.tick_s,
-              "lid": MOOD_LID.get(mood, "#98c1d9"), "emo": EMOTION_ICON.get(s.emotion, ""),
-              "think": self.future is not None, "low": g.battery_pct < 25, "vac": g.vacuum, "drv": g.driving,
+              "lid": lid_color(None, s.emotion if s.mode == "silly" else None), "emo": EMOTION_ICON.get(s.emotion, ""),
+              "think": self.future is not None, "low": g.has_battery and g.battery_pct < 25, "vac": g.vacuum, "drv": g.driving,
               "sayN": self.say_n, "say": self.say, "sayEmo": s.emotion or "普通", "tts": bool(self.tb_tts.value),
               # 🎬 錄影的字幕和檔名用：最近一句主人的指令、關卡名稱
               "cmdN": s.history[-1]["no"] if s.history else 0, "cmd": s.history[-1]["cmd"] if s.history else "",
@@ -668,29 +918,38 @@ class WidgetGame:
         return opts
 
     def _head_html(self):
+        """左上角：⬅ 返回、關卡名稱（＋最佳星數）、模型。結束遊戲時順便關掉獨立視窗。"""
         g = self.session.game
         best = self.progress.stars(g.level_id) if self.progress.level(g.level_id).get("clears") else 0
-        best = f"<span title='最佳紀錄'>{stars_text(best)}</span>" if best else ""
+        best = f" <span title='最佳紀錄'>{stars_text(best)}</span>" if best else ""
+        model = html.escape(llm.model_name() if llm.STATE.use_fake else llm.COURSE_MODELS.get(llm.STATE.model, llm.model_name()))
         closer = CLOSE_POPUP if self.closed else ""
-        return ("<div class='bd-head'><div><span class='bd-title'>🧹 笨笨掃地機</span>　"
-                f"<span style='font-size:17px;font-weight:bold;color:#7a4b00'>{html.escape(level_title(g.level_id))}</span> "
-                f"{best} <span style='font-size:13px;color:#555'>🧠 {html.escape(llm.COURSE_MODELS.get(llm.STATE.model, llm.model_name()))}</span>"
-                f"</div><div>"
-                "<button class='bd-btn bd-hide-popped' data-act='popout' title='開一個獨立的遊戲視窗'>🪟 彈出視窗</button>"
-                "<button class='bd-btn bd-only-popped' data-act='dock'>⤓ 拉回 Notebook</button>"
-                "<button class='bd-btn' data-act='fullscreen'>⛶ 全螢幕</button>"
-                "<button class='bd-btn' data-act='quality' title='畫質：低（不要陰影、最省）→ 中（預設）→ 高（最漂亮）'>⚙️ 畫質</button>"
-                "<button class='bd-btn' data-act='stats' title='顯示 FPS、每張畫面的繪圖次數'>📈 效能</button>"
-                "<button class='bd-btn bd-cam' data-act='cam' title='按一下換下一個視角：跟隨 → 笨笨視角 → 俯瞰 → 監視器'>"
-                "🎥 換視角</button>"
-                "<button class='bd-btn bd-recbtn' data-act='rec' title='把 3D 畫面（含字幕和音效）錄成影片檔；錄影時每 5 秒自動換機位：跟隨 → 監視器 → 笨笨視角 → 俯瞰'>"
-                "<span class='bd-rec-off'>🎬 錄影</span><span class='bd-rec-on'>⏹ 停止錄影</span></button>"
-                f"</div></div>{closer}")
+        return ("<div class='bd-hud'><button class='bd-chip bd-chipbtn' data-act='back' title='回主畫面'>⬅ 返回</button>"
+                f"<span class='bd-chip bd-chip-lv'>{html.escape(level_title(g.level_id))}{best}</span>"
+                f"<span class='bd-chip bd-chip-sub' title='笨笨的大腦'>🧠 {model}</span></div>{closer}")
 
     # ---------- 玩家操作 ----------
     def _on_cmd(self, change):
         if change["new"].strip() and not self._filling:
             self._take_input()
+
+    def _on_act(self, change):
+        """畫面上的 HTML 按鈕（data-act）：前端寫進隱藏文字框，這裡分派。"""
+        raw = change["new"]
+        if not raw:
+            return
+        self.act_in.value = ""
+        try:
+            act = json.loads(raw).get("a")
+        except (ValueError, AttributeError):
+            return
+        handler = {"back": self._on_back, "reset": lambda: self._reset(self.session.game.level_id),
+                   "next": self._on_next, "home": self._on_home, "info": self._on_info,
+                   "close-extra": self._close_extra, "tts": lambda: setattr(self.tb_tts, "value", not self.tb_tts.value)
+                   }.get(act)
+        if handler:
+            handler()
+            self.dirty = True
 
     # ---------- 🎤 語音 ----------
     def _on_audio(self, change):
@@ -756,12 +1015,12 @@ class WidgetGame:
         if slash is not None:
             if slash.get("changed"):
                 self._after_level_change()
-            self.extra.value = slash.get("html", "")
+            self._show_extra(slash.get("html", ""))
             self.say = slash["say"]
             self.dirty = True
             return
         if self.future is not None:
-            self._talk("等等，我還在想上一句！（急的話先按「停！」）")
+            self._talk("等等，我還在想上一句！（急的話先按「停」）")
             self.dirty = True
             return
         pre = self.session.preprocess(text, source=source)
@@ -769,9 +1028,13 @@ class WidgetGame:
         if pre["handled"]:
             self._talk(pre["say"])
         else:
-            self.future = EXECUTOR.submit(self.session.think, text, None, pre["refuse"])
-            self.future_info = {"command": text, "kind": "command", "depth": 0}
+            info = {"command": text, "kind": "command", "depth": 0, "t0": time.perf_counter()}
+            self.future = EXECUTOR.submit(self.session.think, text, None, pre["refuse"],
+                                          on_say=functools.partial(self._early_say, info))
+            self.future_info = info
+            self.future.add_done_callback(self._wake_up)
         self.dirty = True
+        self._wake_up()
 
     def _on_stop(self, _):
         self.events.extend(self.session.stop())
@@ -780,21 +1043,17 @@ class WidgetGame:
         self._talk("收到！緊急煞車！")
         self.dirty = True
 
-    def _on_home(self, _):
+    def _on_home(self, _=None):
         self.events.extend(self.session.local_plan([{"op": "return_home"}], "回充"))
         self._talk("好啦，回家充電。")
         self.dirty = True
 
-    def _on_coax(self, _):
-        self._take_input(random.choice(COAX_LINES))
-
-    def _on_mode(self, change):
-        self.session.agent.mode = change["new"]
-        self.say = f"切換成{'正經' if change['new'] == 'serious' else '賣蠢'}模式。"
+    def _on_tts(self, change):
+        self.menu.value = menu_html(bool(change["new"]))
         self.dirty = True
 
     def _on_level(self, change):
-        """主畫面選關：只是選，按「▶ 開始遊戲」才真的開始。"""
+        """設定面板選關：只是選，按「🎮 遊戲」才真的開始。"""
         if not self._busy_ui:
             self._level_info()
 
@@ -807,47 +1066,110 @@ class WidgetGame:
         else:
             best = self.progress.stars(lid) if self.progress.level(lid).get("clears") else 0
             txt = (f"<b>{html.escape(level_title(lid))}</b> {stars_text(best) if best else ''}<br>"
-                   f"{html.escape(cfg.get('new') or cfg.get('intro', ''))}<br>"
-                   f"<span style='color:#7a4b00'>🧠 大腦：{html.escape(llm.COURSE_MODELS.get(llm.STATE.model, llm.model_name()))}</span>")
+                   f"{html.escape(cfg.get('new') or cfg.get('intro', ''))}")
         self.level_info.value = f"<div class='bd-li'>{txt}</div>"
 
     def _on_model(self, change):
-        """主畫面選模型：之後每一句都交給這個模型（課程伺服器的三個模型）。"""
+        """選模型：之後每一句都交給這個模型（課程伺服器的三個模型）。"""
         if self.course and change["new"] in llm.COURSE_MODELS:
             llm.set_model(change["new"])
         self._level_info()
         self.dirty = True
 
-    def _on_bench(self, change):
-        from ..evaluation.benchmark import bench_html
+    def _on_settings(self, change):
         if change["new"]:
-            self.bench_panel.value = bench_html()
-        self.bench_panel.layout.display = "block" if change["new"] else "none"
+            self.btn_test.value = False
+        self.settings_panel.layout.display = "flex" if change["new"] else "none"
+
+    def _on_test(self, change):
+        if change["new"]:
+            self.btn_settings.value = False
+            if self.test_run is None:
+                self._refresh_test_hist()
+                self._show_test_record(self.dd_test_hist.value)
+        self.test_panel.layout.display = "flex" if change["new"] else "none"
+
+    # ---------- 🧪 測試模式 ----------
+    def _refresh_test_hist(self, select=None):
+        recs = testmode.list_records()
+        self._filling = True
+        try:
+            self.dd_test_hist.options = [(label, rid) for rid, label in recs] or [("（還沒有紀錄）", None)]
+            self.dd_test_hist.value = select if select else (recs[0][0] if recs else None)
+        finally:
+            self._filling = False
+
+    def _show_test_record(self, rec_id):
+        rec = testmode.load_record(rec_id) if rec_id else None
+        self.test_shown = rec_id
+        self.bench_panel.value = testmode.result_html(rec)
+
+    def _on_test_hist(self, change):
+        if self._filling or self.test_run is not None:
+            return
+        self._show_test_record(change["new"])
+
+    def _on_test_run(self, _=None):
+        if self.test_run is not None:
+            return
+        levels = testmode.FULL_LEVELS if self.dd_test_scope.value == "full" else testmode.QUICK_LEVELS
+        self.test_run = testmode.TestRun(levels=levels).start()
+        self.btn_test_run.disabled, self.btn_test_stop.disabled = True, False
+        self.dd_test_scope.disabled = self.dd_test_hist.disabled = True
+        self.bench_panel.value = testmode.progress_html(self.test_run.snapshot())
+
+    def _test_tick(self):
+        """背景迴圈每一圈呼叫：更新進度；跑完就換成結果、存紀錄。"""
+        run = self.test_run
+        if run is None:
+            return
+        if run.done and run.record is not None:
+            self._refresh_test_hist(select=run.record["id"] if run.path else None)
+            self.bench_panel.value = testmode.result_html(run.record)
+            self.btn_test_run.disabled, self.btn_test_stop.disabled = False, True
+            self.dd_test_scope.disabled = self.dd_test_hist.disabled = False
+            self.test_run = None                      # 最後才清掉：_on_test_hist 看到 None 才會換顯示的紀錄
+            return
+        value = testmode.progress_html(run.snapshot())
+        if self.bench_panel.value != value:
+            self.bench_panel.value = value
 
     def _show_title(self, on):
         self.on_title = on
         self.title_screen.layout.display = "flex" if on else "none"
         self.game_screen.layout.display = "none" if on else "flex"
         if on:
+            self._close_extra()
             self._set_dropdown(self.session.game.level_id if not self.session.game.cleared
                                else self.progress.next_level())
             self._level_info()
 
-    def _on_start(self, _):
+    def _on_start(self, _=None):
         lid = self.dd_level.value
         if not self.progress.is_unlocked(lid):
+            self.btn_settings.value = True
             self.level_info.value = "<div class='bd-li'>🔒 這一關還沒解鎖，先玩前面的關卡！</div>"
             return
         ok, msg = change_level(self.session, lid)          # 每次開始都是新的一局
         if ok:
             self._after_level_change()
             self._talk(msg)
+            self.btn_settings.value = self.btn_test.value = False
             self._show_title(False)
         else:
+            self.btn_settings.value = True
             self.level_info.value = f"<div class='bd-li'>{html.escape(msg)}</div>"
         self.dirty = True
 
-    def _on_back(self, _):
+    def _on_next(self):
+        """結算卡片的「▶ 下一關」。"""
+        lid = self.session.game.level_id
+        if lid in CAMPAIGN and CAMPAIGN.index(lid) + 1 < len(CAMPAIGN):
+            nxt = CAMPAIGN[CAMPAIGN.index(lid) + 1]
+            if self.progress.is_unlocked(nxt):
+                self._reset(nxt)
+
+    def _on_back(self, _=None):
         """⬅ 返回主畫面：先讓笨笨停下來、正在想的那句不要了，再回去選關。"""
         self.events.extend(self.session.stop())
         if self.future_info:
@@ -855,9 +1177,23 @@ class WidgetGame:
         self._show_title(True)
         self.dirty = True
 
-    def _on_info(self, change):
+    def _show_extra(self, body):
+        if not body:
+            self._close_extra()
+            return
+        self.extra.value = ("<button class='bd-btn bd-extra-close' data-act='close-extra'>✕ 關閉</button>" + body)
+        self.extra.layout.display = "block"
+
+    def _close_extra(self):
+        self.extra.value = ""
+        self.extra.layout.display = "none"
+
+    def _on_info(self, _=None):
         from ..render.hud import achievements_html
-        self.extra.value = (achievements_html(self.progress) + WIDGET_HELP) if change["new"] else ""
+        if self.extra.layout.display == "block":
+            self._close_extra()
+        else:
+            self._show_extra(achievements_html(self.progress) + WIDGET_HELP)
 
     def _reset(self, level):
         ok, msg = change_level(self.session, level)
@@ -878,25 +1214,38 @@ class WidgetGame:
         if self.future_info:
             self.future_info["discard"] = True
         self.events.clear()
+        self._close_extra()
         self._set_dropdown(self.session.game.level_id)
 
     def _next_unlocked(self):
         lid = self.session.game.level_id
         if lid in CAMPAIGN and CAMPAIGN.index(lid) + 1 < len(CAMPAIGN):
             return self.progress.is_unlocked(CAMPAIGN[CAMPAIGN.index(lid) + 1])
-        return True
+        return False
 
     # ---------- 背景遊戲迴圈 ----------
+    def _wake_up(self, *_):
+        self._wake.set()
+
     def _loop(self):
         was_over = False
+        next_tick = time.perf_counter()
         while self.alive.is_set():
+            self._wake.clear()
             try:
                 g = self.session.game
                 before = (g.steps, g.pos, g.facing, g.vacuum, g.driving)
                 # 模型在想「新指令」時，笨笨先停下來聽（世界也一起暫停）。新計畫是照下指令那一刻的位置和方向算的；
                 # 以前笨笨會照舊計畫多走 1–2 秒（2–3 步），新計畫到了就從錯的位置開始 → 走到乾淨的地方空吸、撞牆。
                 # 舊計畫反正會被新計畫取代，停下來不會少做什麼；回饋回合是動作做完才問，不受影響。
-                ev = [] if self._listening() else self.session.tick()
+                # v10：世界照固定節奏走（每 tick 一格）；中間被叫醒（回覆到了、串流的 say 到了）只處理回覆和重畫
+                ev, now = [], time.perf_counter()
+                if now >= next_tick:
+                    next_tick += self.tick_s
+                    if next_tick <= now:
+                        next_tick = now + self.tick_s
+                    if not self._listening():
+                        ev = self.session.tick()
                 g = self.session.game
                 if ev:
                     self.events.extend(ev)
@@ -913,7 +1262,8 @@ class WidgetGame:
                     if res is not None and not info.get("discard"):
                         self.events.extend(self.session.apply(info["command"], res, kind=info["kind"],
                                                               depth=info["depth"]))
-                        self._talk(res["say"] or "……")
+                        if not (info.get("said") and info["said"] == res["say"] == self.say):
+                            self._talk(res["say"] or "……")      # 串流先講過同一句就不再講（語音才不會唸兩次）
                     self.dirty = True
                 if self.stt_future is not None and self.stt_future.done():
                     fut, self.stt_future = self.stt_future, None
@@ -921,19 +1271,33 @@ class WidgetGame:
                 if self.future is None:
                     fb = self.session.pop_feedback()
                     if fb:
-                        self.future = EXECUTOR.submit(self.session.think, fb["command"], fb)
-                        self.future_info = {"command": fb["command"], "kind": "feedback", "depth": fb["depth"]}
+                        info = {"command": fb["command"], "kind": "feedback", "depth": fb["depth"],
+                                "t0": time.perf_counter()}
+                        self.future = EXECUTOR.submit(self.session.think, fb["command"], fb,
+                                                      on_say=functools.partial(self._early_say, info))
+                        self.future_info = info
+                        self.future.add_done_callback(self._wake_up)
                         self.dirty = True
                 over = self.session.game.over
                 if over and not was_over:            # 剛結束：更新選關清單（可能解鎖了新關卡）
                     self._set_dropdown(self.session.game.level_id)
-                    self.events.append(E("level_result", "🏁 這一關結束了：按左上「⬅ 返回」回主畫面選下一關，或按「↺ 重來」。"))
+                    self.events.append(E("level_result", "🏁 這一關結束了：看正中間的結算卡片。"))
                     self.dirty = True
                 was_over = over
                 self._render()
+                self._test_tick()
             except Exception as exc:   # noqa: BLE001
                 self.side.value = f"<pre>背景迴圈錯誤：{html.escape(repr(exc))}</pre>"
-            time.sleep(self.tick_s)
+            self._wake.wait(max(0.0, next_tick - time.perf_counter()))
+
+    def _early_say(self, info, text):
+        """（背景執行緒）串流先到的 say：先顯示、先唸，動作晚一點才到。被「停」取消的那句就不講。"""
+        if info.get("discard"):
+            return
+        info["said"] = text
+        self._talk(text)
+        self.dirty = True
+        self._wake_up()
 
     def _listening(self):
         """正在等模型回覆玩家剛下的指令（不是回饋回合）→ 笨笨停下來聽。"""
@@ -946,24 +1310,39 @@ class WidgetGame:
             return
         self.dirty = False
         s = self.session
+        info = self.future_info or {}
+        # 串流先講話了：對話框顯示那句話（不再是「想一下…」），笨笨頭上的 🤔 留到動作到了才消失
+        now = time.perf_counter()
+        waiting = now - info.get("t0", now) if (thinking and not info.get("said")) else None
         with s.lock:
-            mood = s.mood.name if s.gameplay and s.mode == "silly" else None
-            board = scene_html(s.game, mood=mood, emotion=s.emotion, thinking=thinking, tick=self.tick_s)
-            values = {
+            values = {}
+            if (key := static_key(s.game)) != self._static_key:       # v10：地圖這些沒變就不重送（先送，前端才對得上）
+                self._static_key = key
+                values["board_static"] = scene_static_html(s.game)
+            board = scene_html(s.game, static=False, emotion=s.emotion, thinking=thinking, tick=self.tick_s)
+            result = result_card_html(s, has_next=self._next_unlocked()) if s.game.over else ""
+            values.update({
                 "board": board,
-                "side": side_html(s, self.events),
-                "bubble": bubble_html(s, self.say, thinking),
-                "history": history_html(s, limit=12),
                 "head": self._head_html(),
-                "botw": self._bot_html(mood),
-            }
+                "status": status_chips_html(s),
+                "bubble": dialog_html(s, self.say, waiting is not None, waited=waiting or 0.0),
+                "side": log_html(s, self.events),
+                "result": result,
+                "botw": self._bot_html(),
+            })
         for name, value in values.items():
             w = getattr(self, name)
             if w.value != value:
                 w.value = value
+        show = "block" if result and not self.on_title else "none"
+        if self.result.layout.display != show:
+            self.result.layout.display = show
 
     def quit(self):
+        if self.test_run is not None:
+            self.test_run.stop()
         self.alive.clear()
+        self._wake_up()
         self.closed = True
         for w in self._controls:
             w.disabled = True
@@ -973,14 +1352,15 @@ class WidgetGame:
 
 def play_widgets(level=None, mode="silly", tick=0.5, feedback_rounds=1, unlock_all=False, seed=None, view="3d",
                  voice="auto", tts=True):
-    """▶️ 遊戲視窗（推薦）。level=None 會從「還沒破的第一關」開始。
+    """▶️ 遊戲視窗（推薦）。在 Notebook 顯示一張啟動卡片：按「▶ 開啟遊戲視窗」開全畫面的獨立視窗（或「在這裡玩」）。
 
+    level=None 會從「還沒破的第一關」開始（主畫面的 ⚙️ 設定可以換關、換模型）。
     tick：笨笨每移動一格（或轉 90 度）要幾秒；畫面上分成 30 幀播放（0.5 秒 ≈ 60 fps）。
-    view：保留相容用；v8 起遊戲畫面只有 3D（遊戲中右上角「🎥 換視角」按一下換下一個：跟隨／笨笨視角／俯瞰／監視器）。
-    一開始是主畫面：左上選關、正中間「▶ 開始遊戲」；遊戲中左上「⬅ 返回」回主畫面（遊戲中不能選關）。
-    tts：True＝笨笨的回答用瀏覽器的語音唸出來（畫面上的 🔊 可以隨時關掉）。
+    mode：玩家玩的時候固定是「賣蠢」（"silly"）；"serious" 只留給測試和評估用。
+    view：保留相容用；v8 起遊戲畫面只有 3D（遊戲中 ⚙️ 選單的「🎥 換視角」：跟隨／笨笨視角／俯瞰／監視器）。
+    tts：True＝笨笨的回答用瀏覽器的語音唸出來（⚙️ 選單可以隨時關掉）。
     voice："auto"＝有裝 Whisper 就用（按住 🎤 說話）；"off"＝不用 Whisper（🎤 改用瀏覽器語音辨識）；
-    也可以直接給 `bendan.voice.connect_stt(...)` 回傳的後端。
+    也可以直接給 `bendan.voice.connect_stt(...)` 回傳的後端。課程伺服器是 http，請用電腦內建聽寫。
     """
     global _ACTIVE_UI
     try:

@@ -7,7 +7,7 @@
     ├── llm/             課程 API client、離線 FakeLLM
     ├── world/           遊戲世界：地圖、引擎、關卡、隨機地圖
     ├── agent/           大腦：Prompt、世界描述、記憶、JSON 解析驗證
-    ├── gameplay/        玩法：心情、血壓、計分、突發事件、成就、存檔
+    ├── gameplay/        玩法：語氣、計分、突發事件、成就、存檔
     ├── session.py       Agent 迴圈＋玩法系統＋非同步＋Log
     ├── render/          3D 畫面的世界狀態、俯視 SVG 地圖、HUD、純文字地圖
     ├── ui/              遊戲視窗（ipywidgets，可彈出成獨立視窗）、文字模式

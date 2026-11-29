@@ -129,11 +129,14 @@ def test_limited_vision_and_no_route_hints():
     assert "路線提示" not in agent.build_messages(Game(6), "去吸灰塵")[1]["content"]
 
 
-def test_fatigue_lowers_mood_each_command(session_factory):
-    s = session_factory(7, "silly")
-    m0 = s.mood.value
-    s.preprocess("左轉")
-    assert s.mood.value == pytest.approx(m0 - LEVELS[7]["fatigue"])
+def test_every_level_has_a_step_limit_and_no_removed_systems():
+    """v10：失敗只剩「爆炸」和「步數用完」→ 每一關都有步數上限；心情、血壓、電量、指令上限都拿掉了。"""
+    for k in CAMPAIGN + ["daily"]:
+        g = Game(k)
+        assert g.step_limit and g.step_limit >= 100, k
+        assert not {"battery", "command_limit", "mood_start", "bp_start", "fatigue"} & set(g.cfg), k
+    assert Game("eval").step_limit is None                 # 評估場景不限步數
+    assert Game(0).cfg["step_budget"] == (4.0, 40)           # 新手關的步數上限比較寬
 
 
 def test_guardrail_disabled_on_hard_levels(session_factory):
@@ -144,7 +147,7 @@ def test_guardrail_disabled_on_hard_levels(session_factory):
 def test_modifiers_and_stop_history(session_factory):
     s = session_factory(10)
     icons = {icon for icon, _ in s.modifiers()}
-    assert {"🧭", "🙃", "🧠", "💬", "⏱️", "👓", "😪", "🛡️", "🚫", "🏠"} <= icons
+    assert {"🧭", "🙃", "🧠", "⏱️", "🐢", "👓", "🛡️", "🚫", "🏠"} <= icons and not {"💬", "😪"} & icons
     drive(s, "停")
     assert s.history[-1]["kind"] == "stop"
 

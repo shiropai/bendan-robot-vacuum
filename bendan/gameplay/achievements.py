@@ -2,7 +2,8 @@
 
 stats（單關）欄位：
     events: Counter（這關各種事件發生幾次）  tones: Counter（玩家語氣標籤）
-    result: 結算 dict（見 scoring.finalize）  mood: Mood  bp: BloodPressure  level_id
+    result: 結算 dict（見 scoring.finalize）  level_id  total_dirt
+（v10 拿掉心情、血壓、電量、連擊：跟它們有關的 5 個成就換成「閃電清潔」「嘴砲對決」。）
 totals（存檔累積）：Counter（跨關卡的事件總數）
 """
 
@@ -13,29 +14,25 @@ ACHIEVEMENTS = [
      "check": lambda s, t: s["result"]["stars"] == 3},
     {"id": "gentle", "icon": "🌸", "name": "溫柔的主人", "desc": "通關，而且全程沒罵過笨笨、也沒催它",
      "check": lambda s, t: s["result"]["cleared"] and not (s["tones"]["罵人"] or s["tones"]["催促"])},
-    {"id": "coaxer", "icon": "🍬", "name": "哄哄就好", "desc": "把鬧彆扭的笨笨哄回開心",
-     "check": lambda s, t: s["mood"].recovered_from_sulk},
     {"id": "one_liner", "icon": "🗣️", "name": "一句搞定", "desc": "只用 2 句以內的指令通關（至少 2 坨灰塵的關卡）",
      "check": lambda s, t: s["result"]["cleared"] and s["result"]["n_commands"] <= 2 and s["total_dirt"] >= 2},
-    {"id": "combo3", "icon": "🔥", "name": "三連吸", "desc": "連擊達到 x3",
-     "check": lambda s, t: s["result"]["best_combo"] >= 3},
+    {"id": "speedy", "icon": "⚡", "name": "閃電清潔", "desc": "步數用不到上限的一半就通關",
+     "check": lambda s, t: dict((k, ok) for k, _, ok in s["result"]["star_checks"]).get("fast", False)},
     {"id": "cat_vacuum", "icon": "🐱", "name": "吸貓大師", "desc": "同一關吸到貓 2 次",
      "check": lambda s, t: s["events"]["sucked_cat"] >= 2},
     {"id": "lego_victim", "icon": "🧱", "name": "樂高受害者", "desc": "累積踩到 5 次樂高",
      "check": lambda s, t: t["lego"] >= 5},
     {"id": "poop_artist", "icon": "💩", "name": "抽象畫家", "desc": "把狗便便抹得滿地都是",
      "check": lambda s, t: s["events"]["smeared"] >= 1},
-    {"id": "bp_max", "icon": "🤯", "name": "血壓爆表", "desc": "主人氣到昏倒",
-     "check": lambda s, t: s["result"]["failed"] == "owner_faint"},
-    {"id": "dead_battery", "icon": "🪫", "name": "沒電了啦", "desc": "電量歸零",
-     "check": lambda s, t: s["result"]["failed"] == "out_of_battery"},
-    {"id": "rebel", "icon": "🙅", "name": "叛逆期", "desc": "同一關被笨笨拒絕 3 次",
-     "check": lambda s, t: s["events"]["refused"] >= 3},
+    {"id": "talkback", "icon": "🗯️", "name": "嘴砲對決", "desc": "罵了笨笨，被它嗆回來",
+     "check": lambda s, t: s["tones"]["罵人"] >= 1},
+    {"id": "rebel", "icon": "🙃", "name": "叛逆期", "desc": "把笨笨罵到鬧脾氣（不理你或唱反調）",
+     "check": lambda s, t: s["events"]["sulk"] + s["events"]["contrary"] >= 1},
     {"id": "daily", "icon": "📅", "name": "每日挑戰者", "desc": "通關「今日挑戰」",
      "check": lambda s, t: s["result"]["cleared"] and s["level_id"] == "daily"},
     {"id": "mother_in_law", "icon": "👵", "name": "婆婆滿意", "desc": "通關第 6 關「婆婆十分鐘後到」",
      "check": lambda s, t: s["result"]["cleared"] and s["level_id"] == 6},
-    {"id": "tamer", "icon": "🦁", "name": "叛逆期馴獸師", "desc": "通關第 7 關「叛逆期」",
+    {"id": "tamer", "icon": "🗣️", "name": "一口氣講完", "desc": "通關第 7 關「一句話兩件事」",
      "check": lambda s, t: s["result"]["cleared"] and s["level_id"] == 7},
     {"id": "goldfish", "icon": "🐟", "name": "金魚腦訓練師", "desc": "通關第 8 關「記憶體不足」",
      "check": lambda s, t: s["result"]["cleared"] and s["level_id"] == 8},

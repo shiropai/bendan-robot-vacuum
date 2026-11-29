@@ -13,11 +13,11 @@
         {"type": "leak", "chance": 0.04, "max": 3},      # 颱風天屋頂漏水 → 多一灘水漬
         # v8
         {"type": "quake", "chance": 0.01, "max": 1},     # 地震：笨笨被晃得轉向、東西掉滿地、地板可能裂出地洞
-        {"type": "roach", "chance": 0.02, "max": 1},     # 小強出現：每一步都會亂跑，吸到有獎勵（主人血壓下降）
+        {"type": "roach", "chance": 0.02, "max": 1},     # 小強出現：每一步都會亂跑，吸到有獎勵
         {"type": "banana", "chance": 0.03, "max": 1},    # 小孩丟香蕉皮：踩到會轉圈打滑
         {"type": "cat_ride", "chance": 0.08, "max": 1},  # 貓咪在笨笨旁邊時，可能跳上來搭便車
         {"type": "toolbox", "chance": 0.12, "max": 1},   # 笨笨冒煙時，爸爸把維修包忘在地上
-        {"type": "popcorn", "chance": 0.02, "max": 1},   # 爆米花打翻：一小堆擠在一起的髒污（連擊機會）
+        {"type": "popcorn", "chance": 0.02, "max": 1},   # 爆米花打翻：一小堆擠在一起的髒污
     ]
 """
 import random
@@ -166,7 +166,7 @@ class IncidentDirector:
         return events
 
     def _popcorn(self, game):
-        """🍿 爆米花打翻：一次撒出一小堆（3～4 坨擠在一起）→ 連續吸可以拿連擊獎勵。"""
+        """🍿 爆米花打翻：一次撒出一小堆（3～4 坨擠在一起），開吸塵一路吸過去最快。"""
         p = game.random_free_tile(self.rng, min_dist=3)
         if p is None:
             return []
@@ -174,7 +174,7 @@ class IncidentDirector:
                        if game.in_bounds(n) and n not in game.walls and n not in game.objects and n != game.home
                        and n != game.pos]
         added = sum(game.add_dirt(s) for s in spots[:self.rng.choice([3, 4])])
-        return [E("popcorn", f"🍿 有人在{game.room_of(p)}打翻了一整桶爆米花！一口氣多了 {added} 坨（連續吸可以拿連擊！）", at=p)]
+        return [E("popcorn", f"🍿 有人在{game.room_of(p)}打翻了一整桶爆米花！一口氣多了 {added} 坨（開吸塵一路吸過去最快）", at=p)]
 
     def _banana(self, game):
         p = game.random_free_tile(self.rng, min_dist=3)

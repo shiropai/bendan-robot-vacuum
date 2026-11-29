@@ -1,13 +1,15 @@
 """離線測試用的規則式假模型 FakeLLM。
 
 只看得懂簡單中文；賣蠢模式下會隨機左右顛倒、多走十倍、或吐出壞掉的 JSON。
-也會「演」心情：鬧彆扭時頂嘴、被哄會撒嬌，讓沒有 API 的時候也能測完整的玩法。
+也會「演」語氣：被罵會頂嘴、被誇會撒嬌（v10 看【主人的語氣】；舊的【你的心情】也還看得懂），
+讓沒有 API 的時候也能測完整的玩法。
+v10：`forward` 跟真模型一樣回 `cm`（以前回格數 `n`，整局流程的測試都只測到 `n`）。
 """
 import json
 import random
 import re
 
-from ..world.units import parse_length_cells
+from ..world.units import CELL_CM, parse_length_cells
 import time
 
 MAX_FORWARD = 60
@@ -66,27 +68,45 @@ class FakeLLM:
     HAPPY = ["主人最好了～馬上去！", "嘿嘿，交給我！", "今天心情超好，地板會亮到反光！"]
     GRUMPY = ["……做就做嘛，兇什麼。", "哼，好啦。", "你剛剛那樣講我很受傷欸。"]
     REFUSE = ["哼！你說「請」我才要做。", "我不要。除非你跟我道歉。", "罷工中，請稍後再試。", "你剛剛罵我，我現在不想動。"]
+    CONTRARY = ["叫我左我偏要右！", "你兇我，我就反著來。", "哼，我想怎麼走就怎麼走。"]
     SWEET = ["嘿嘿，被誇了～", "好啦原諒你了！", "主人人真好 >///<"]
     SERIOUS = ["收到，開始執行。", "了解。", "好的。"]
     OOPS = ["哎呀，這不在我的計畫內……", "是那個東西先擋我的！", "沒事沒事，小意外。"]
 
-    def __init__(self, seed=42, think_time=(0.3, 0.9)):
+    def __init__(self, seed=42, think_time=(0.3, 0.9), noise=0.0):
         self.rng = random.Random(seed)
         self.think_time = think_time
+        self.noise = noise          # 正經模式也偶爾出錯的機率（離線測試模式：三個假模型的成績才不會一模一樣）
 
-    def chat(self, messages, temperature=0.5):
-        if self.think_time:
-            time.sleep(self.rng.uniform(*self.think_time))      # 假裝在思考
+    def chat(self, messages, temperature=0.5, on_text=None):
+        wait = self.rng.uniform(*self.think_time) if self.think_time else 0.0      # 假裝在思考
+        out = self._reply(messages)
+        if on_text is None:
+            time.sleep(wait)
+            return out
+        # v10 假裝串流（跟真模型一樣 say 先出來）：想到一半先吐出 say，動作晚一點才到
+        time.sleep(wait * 0.6)
+        cut = out.find(', "emotion"')
+        on_text(out[:cut] if cut > 0 else out)
+        time.sleep(wait * 0.4)
+        on_text(out)
+        return out
+
+    def _reply(self, messages):
         system = messages[0]["content"]
         silly = "笨笨" in system
         last = messages[-1]["content"]
         first = next(m["content"] for m in messages if m["role"] == "user")
         mood = re.search(r"【你的心情】\s*(\S+?)（", first)
         mood = mood.group(1) if mood else "普通"
+        tone = re.search(r"【主人的語氣】([^\n]*)", first)
+        if tone:                                   # v10：只看這一句的語氣
+            mood = "不爽" if re.search("罵你|催你|大吼|重複", tone.group(1)) else "開心" if "撒嬌" in tone.group(1) else mood
 
         if "【執行結果】" in last:
             return self._out([], self.rng.choice(self.OOPS), "委屈")
-        if "【你的決定】" in first:
+        contrary = "唱反調" in first.split("【世界狀態】")[0]   # v10.1：動作程式算好了，只要嘴硬
+        if "【你的決定】" in first and not contrary:
             return self._out([], self.rng.choice(self.REFUSE), "生氣")
 
         m = re.search(r"【主人指令】\s*(.+)", first, re.S)
@@ -98,6 +118,8 @@ class FakeLLM:
         else:
             pool, emotion = self.SERIOUS, "普通"
         say = self.rng.choice(pool)
+        if contrary:
+            return self._out([], self.rng.choice(self.CONTRARY), "生氣")
         if not actions and re.search(r"棒|乖|厲害|對不起|抱歉|謝謝|愛你", cmd):
             return self._out([], self.rng.choice(self.SWEET) if silly else "謝謝主人。", "開心")
 
@@ -116,8 +138,12 @@ class FakeLLM:
                     actions = [dict(a, n=min(a["n"] * 10, MAX_FORWARD)) if a["op"] == "forward" else a
                                for a in actions]
                     say = "多走一點比較乾淨！"
+        if self.noise and actions and self.rng.random() < self.noise:
+            actions = actions[:-1] if len(actions) > 1 else [{"op": "turn_left"}]
         return self._out(actions, say, emotion)
 
     @staticmethod
     def _out(actions, say, emotion):
-        return json.dumps({"actions": actions, "say": say, "emotion": emotion}, ensure_ascii=False)
+        # 跟真模型一樣用公分（parse_simple_command 內部算格數，輸出時才換成 cm）
+        actions = [{"op": "forward", "cm": a["n"] * CELL_CM} if a["op"] == "forward" else a for a in actions]
+        return json.dumps({"say": say, "emotion": emotion, "actions": actions}, ensure_ascii=False)   # v10：say 先

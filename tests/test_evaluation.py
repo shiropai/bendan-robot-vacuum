@@ -47,9 +47,10 @@ def test_mood_eval_with_fake_llm():
 
 def test_renderers(session_factory):
     s = session_factory(4, "silly")
-    s.game.fail("owner_faint", "x")
+    s.game.fail("exploded", "x")
     assert "G" in render_ascii(s.game)
-    assert "主人血壓" in hud_html(s, "hi", [{"type": "lego", "msg": "痛"}])
+    out = hud_html(s, "hi", [{"type": "lego", "msg": "痛"}])
+    assert "受損" in out and "步數" in out and "主人血壓" not in out and "心情" not in out
 
 
 def test_emoji_map_fallback_and_env_check():

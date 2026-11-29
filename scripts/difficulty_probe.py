@@ -5,7 +5,7 @@
 - lazy（偷懶玩家）：一直說「請去吸最近的灰塵」，完全靠 AI 自己找路。v2 這樣就能輕鬆過關 → 「AI 太聰明」。
 - precise（精準玩家）：看整張地圖算好最短路線，講「請往前走1.5公尺，右轉，往前走1公尺，吸」這種精確指令，
   並照關卡「一次記得幾個動作」拆句。
-兩種玩家都會在灰塵清完、或出現低電量警告時說「請回充電座」。
+兩種玩家都會在灰塵清完時說「請回充電座」（v10 沒有電量了；有電量的自訂關卡才會看低電量警告）。
   （停電關它也看得到整張地圖 → 是「理想玩家」的上限，真人只會更難。）
 
     python scripts/difficulty_probe.py --runs 2 --levels 0-10      # 課程 API（約 20–40 分鐘）
@@ -24,66 +24,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bendan import config, llm  # noqa: E402
-from bendan.agent.perception import path_to_actions  # noqa: E402
+from bendan.evaluation.players import STRATEGIES, drive  # noqa: E402
 from bendan.gameplay import Progress  # noqa: E402
 from bendan.session import JsonlLogger, Session  # noqa: E402
 from bendan.world import CAMPAIGN, level_title  # noqa: E402
-from bendan.world.units import fmt_len  # noqa: E402
 
-OP_TEXT = {"turn_left": "左轉", "turn_right": "右轉", "suck": "吸"}
-
-
-def op_text(a):
-    return f"往前走{fmt_len(a['n']).replace(' ', '')}" if a["op"] == "forward" else OP_TEXT[a["op"]]
-
-
-def lazy_command(s):
-    g = s.game
-    if not g.dirt or g.low_battery:          # 有聽低電量警告的玩家
-        return "請回充電座"
-    return "請去吸最近的灰塵"
-
-
-def precise_command(s):
-    g = s.game
-    if not g.dirt or g.low_battery:          # 有聽低電量警告的玩家
-        return "請回充電座"
-    best = None
-    for d in g.dirt:
-        if g.in_forbidden(d):
-            continue
-        path = g.find_route(g.pos, g.facing, d)
-        if path and (best is None or len(path) < len(best)):
-            best = path
-    if best is None:
-        return "請回充電座"
-    ops = path_to_actions(best, g.facing) + [{"op": "suck"}]
-    ops = ops[:min(g.cfg.get("max_plan") or 8, 8)]       # 真人一句話也不會講超過 8 個動作
-    return "請" + "，".join(op_text(a) for a in ops)
-
-
-STRATEGIES = {"lazy": lazy_command, "precise": precise_command}
-
-
-def drive(session, command):
-    """一個完整回合（同 ui.run_turn，但不畫圖）。"""
-    pre = session.preprocess(command)
-    if not pre["handled"]:
-        res = session.think(command, None, pre["refuse"])
-        session.apply(command, res)
-    while session.busy():
-        session.tick()
-    while (fb := session.pop_feedback()):
-        res = session.think(fb["command"], fb)
-        session.apply(fb["command"], res, kind="feedback", depth=fb["depth"])
-        while session.busy():
-            session.tick()
+# 腳本玩家（lazy／precise）和 drive() 在 v10 搬到 bendan/evaluation/players.py（🧪 測試模式也要用）
 
 
 def play_one(level, strategy, run, logger, save_dir):
     progress = Progress(path=Path(save_dir) / f"p_{level}_{strategy}_{run}.json", unlock_all=True)
     s = Session(level, "silly", feedback_rounds=1, logger=logger, progress=progress, seed=1000 + run)
-    cap = (s.command_limit or 24) + 1
+    cap = (s.command_limit or 40) + 1          # v10：沒有指令上限了，失敗只看步數 → 最多講 40 句就放棄
     t0 = time.perf_counter()
     for _ in range(cap):
         if s.game.over:
@@ -93,8 +45,8 @@ def play_one(level, strategy, run, logger, save_dir):
     r = s.result or {}
     return {"level": level, "name": g.cfg["name"], "strategy": strategy, "run": run, "cleared": g.cleared,
             "failed": g.failed or ("" if g.cleared else "gave_up"), "n_commands": s.n_commands, "steps": g.steps,
-            "dirt_left": len(g.dirt), "quirks": ev["quirk"], "forgot": ev["forgot"], "refused": ev["refused"],
-            "collisions": ev["collision"], "violations": g.violations, "bp_peak": s.bp.mmhg if not r else r["bp_peak_mmhg"],
+            "dirt_left": len(g.dirt), "quirks": ev["quirk"], "forgot": ev["forgot"],
+            "collisions": ev["collision"], "violations": g.violations, "damaged": ev["damaged"],
             "stars": r.get("stars", 0), "score": r.get("score", 0), "seconds": round(time.perf_counter() - t0, 1)}
 
 
@@ -153,7 +105,7 @@ def main():
                     rows.append(row)
                     print(f"L{lv:>2} {st:<7} run{run}: {'過關' if row['cleared'] else '失敗(' + row['failed'] + ')'}"
                           f"  指令 {row['n_commands']:>2}  恍神 {row['quirks']}  記性 {row['forgot']}  "
-                          f"拒絕 {row['refused']}  {row['seconds']}s", flush=True)
+                          f"步數 {row['steps']}  受損 {row['damaged']}  {row['seconds']}s", flush=True)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w", newline="", encoding="utf-8") as f:
