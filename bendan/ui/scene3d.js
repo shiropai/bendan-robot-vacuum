@@ -944,6 +944,7 @@
       wrecked = false; override = null; bump.off.set(0, 0, 0); bump.pending = null; robot.visible = true; body.position.set(0, 0, 0); body.rotation.set(0, 0, 0);
       if (trail) { trail.g.clearRect(0, 0, trail.c.width, trail.c.height); trail.t.needsUpdate = true; trail.last = null; }
       if (riderCat) { robot.remove(riderCat.g); riderCat = null; }
+      if (recDone) recDone.style.display = 'none';
     }
 
     function update(st) {
@@ -1192,9 +1193,9 @@
         if (REC && now - REC.lastFrame > 5000) stopRec('遊戲畫面被關掉了，自動停止錄影');
         return;
       }
-      if (REC) {                                                          // 🎬 錄影中：每張都要畫（不降速），導播定時換機位
+      if (REC) {                                                          // 🎬 錄影中：每張都要畫（不降速）；有開自動換機位時導播定時換
         lastActive = now;
-        if (now - REC.lastCut > REC.every) { var ci = CUT_ORDER.indexOf(cam); setCam(CUT_ORDER[(ci + 1) % CUT_ORDER.length], true); REC.lastCut = now; }
+        if (REC.every > 0 && now - REC.lastCut > REC.every) { var ci = CUT_ORDER.indexOf(cam); setCam(CUT_ORDER[(ci + 1) % CUT_ORDER.length], true); REC.lastCut = now; }
       }
       var W = host.clientWidth || 640, H = Math.round(W * 0.6);
       if (cvs.width !== Math.round(W * renderer.getPixelRatio())) { renderer.setSize(W, H); camera.aspect = W / H; camera.updateProjectionMatrix(); lastActive = now; }
@@ -1331,7 +1332,7 @@
         var c0 = corners.length ? corners[cctvPick % corners.length] : [b.x0, b.y0], ccx = (b.x0 + b.x1) / 2, ccz = (b.y0 + b.y1) / 2;
         wantPos = V(c0[0] + (c0[0] < ccx ? -0.4 : 0.4), WALL_H - 0.25, c0[1] + (c0[1] < ccz ? -0.4 : 0.4));
         wantLook = rp.clone().add(V(0, 0.1, 0)); snap = true;
-        rec.textContent = '● REC   CAM-' + room + '   ' + new Date().toLocaleString('zh-TW', { hour12: false });
+        rec.textContent = (REC ? '● REC   CAM-' : '📹 LIVE   CAM-') + room + '   ' + new Date().toLocaleString('zh-TW', { hour12: false });
       } else {
         wantPos = center.clone().add(V(Math.sin(yaw) * dist * 0.62, dist * 0.8, Math.cos(yaw) * dist * 0.62));
         wantLook = center;
@@ -1390,10 +1391,17 @@
     // ---------- 🎬 錄影（v9.2）：3D 畫面＋字幕＋音效錄成影片檔；錄影時「導播」每隔幾秒自動換機位 ----------
     // 錄的是另一張 1280×768 的畫布：每張 3D 畫面畫好後貼上去，再疊上錄影時間、機位、主人的指令和笨笨的回話（字幕）。
     // 音效（WebAudio）一起錄；笨笨的語音（瀏覽器的 speechSynthesis）抓不到，所以靠字幕。
-    var REC = null, lastRec = null, lastRecUrl = null, cctvPick = 0;
+    var REC = null, lastRec = null, lastRecUrl = null, cctvPick = 0, autoCut = true;
     var CUT_ORDER = ['follow', 'cctv', 'eye', 'top'];          // 導播換機位的順序（就是 🎥 的四個機位）
     var REC_TYPES = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
     var REC_MAX_MS = 10 * 60 * 1000;                            // 最長 10 分鐘（約 375 MB 以內），避免把記憶體吃光
+    function setAutoCut(on) {
+      autoCut = !!on;
+      if (REC) REC.every = autoCut ? 5000 : 0;
+      root.classList.toggle('bd-cam-locked', !autoCut);
+      toast(autoCut ? '🎥 錄影機位：每 5 秒自動換機位' : '🔒 錄影機位：已鎖定目前視角（不自動切換）', 4000);
+      return autoCut;
+    }
     function startRec(every) {
       if (REC) return true;
       if (!cvs.isConnected || cvs.offsetParent === null) { toast('🎬 先按「▶ 開始遊戲」，看到 3D 畫面再錄影。', 6000); return false; }
@@ -1410,8 +1418,9 @@
       try { mr = new MR(stream, type ? { mimeType: type, videoBitsPerSecond: 5000000 } : { videoBitsPerSecond: 5000000 }); }
       catch (e) { toast('😵 錄影啟動失敗：' + e.message, 8000); return false; }
       var t0 = performance.now();
+      var cutMs = every === 0 ? 0 : (every === undefined ? (autoCut ? 5000 : 0) : Math.max(2, every) * 1000);
       var R0 = REC = { canvas: c, g: c.getContext('2d'), mr: mr, chunks: [], type: mr.mimeType || type || 'video/webm', t0: t0,
-                       lastCut: t0, lastFrame: t0, every: Math.max(2, every || 5) * 1000, sayN: null, cmdN: null, badgeAt: 0 };
+                       cam0: cam, lastCut: t0, lastFrame: t0, every: cutMs, sayN: null, cmdN: null, badgeAt: 0 };
       mr.ondataavailable = function (e) { if (e.data && e.data.size) R0.chunks.push(e.data); };
       mr.onstop = function () { saveRec(R0); };
       mr.start(1000);
@@ -1425,6 +1434,7 @@
       var R0 = REC; REC = null;
       R0.seconds = (performance.now() - R0.t0) / 1000; R0.why = why || '';
       root.classList.remove('bd-recording'); recBadge.style.display = 'none';
+      if (R0.every > 0 && R0.cam0 && cam !== R0.cam0) setCam(R0.cam0, true);
       try { R0.mr.stop(); } catch (e) { saveRec(R0); }
       R0.mr.stream.getVideoTracks().forEach(function (t) { t.stop(); });
       return false;
@@ -1437,7 +1447,7 @@
       var lv = ((bot.st && bot.st.lv) || '').replace(/[\\/:*?"<>|\s｜]+/g, '');
       var name = '笨笨掃地機_' + (lv ? lv + '_' : '') + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' +
                  p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds()) + '.' + ext;
-      var mb = (blob.size / 1048576).toFixed(1), secs = Math.round(R0.seconds || 0);
+      var mb = (blob.size / 1000000).toFixed(1), secs = Math.round(R0.seconds || 0);
       if (lastRecUrl) (win.URL || URL).revokeObjectURL(lastRecUrl);
       lastRecUrl = (win.URL || URL).createObjectURL(blob);
       lastRec = { name: name, bytes: blob.size, type: R0.type, seconds: R0.seconds, why: R0.why, blob: blob };
@@ -1509,7 +1519,8 @@
       }
       if (now - R0.badgeAt > 400) {
         R0.badgeAt = now;
-        recBadge.textContent = '● 錄影中 ' + tc + '｜每 ' + Math.round(R0.every / 1000) + ' 秒自動換機位（' + camLabel() + '）';
+        var modeTxt = R0.every > 0 ? ('每 ' + Math.round(R0.every / 1000) + ' 秒自動換機位') : '鎖定機位';
+        recBadge.textContent = '● 錄影中 ' + tc + '｜' + modeTxt + '（' + camLabel() + '）';
       }
       if (now - R0.t0 > REC_MAX_MS) stopRec('錄滿 10 分鐘，自動停止');
     }
@@ -1519,6 +1530,7 @@
     root.__bendan3d = { scene: scene, camera: camera, setCam: setCam,
       cycleCam: function () { var i = 0; CAMS.forEach(function (c, k) { if (c[0] === cam) i = k; }); setCam(CAMS[(i + 1) % CAMS.length][0]); return cam; },
       setQuality: setQuality, cycleQuality: function () { return setQuality(QORDER[(QORDER.indexOf(quality) + 1) % QORDER.length]); },
+      setAutoCut: setAutoCut, toggleAutoCut: function () { return setAutoCut(!autoCut); },
       toggleRec: function (every) { return REC ? stopRec() : startRec(every); },
       startRec: startRec, stopRec: stopRec, recBlob: function () { return lastRec && lastRec.blob; },
       recState: function () { return REC ? { on: true, seconds: (performance.now() - REC.t0) / 1000, cam: cam, type: REC.type, every: REC.every / 1000 }
