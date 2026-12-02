@@ -18,6 +18,7 @@ import re
 from collections import deque
 
 from .furnish import furnish
+from .units import fmt_len
 
 MAP_SCALE = 2
 SPECIAL = set("DH^>v<CGLSWPOUBKR")
@@ -140,8 +141,9 @@ def scale_level(cfg, k=MAP_SCALE, seed=0):
     for key in ("intro", "new", "tip"):
         if isinstance(out.get(key), str):
             out[key] = fix_text(out[key])
-    if out.get("vision") and isinstance(out.get("new"), str):
-        out["new"] = out["new"].replace(f"{cfg['vision']} 格", f"{out['vision']} 格")
-    if out.get("vision") and isinstance(out.get("tip"), str):
-        out["tip"] = out["tip"].replace(f"{cfg['vision']} 格", f"{out['vision']} 格")
+    if out.get("vision"):
+        old_len, new_len = fmt_len(cfg["vision"]), fmt_len(out["vision"])
+        for key in ("new", "tip"):
+            if isinstance(out.get(key), str):
+                out[key] = out[key].replace(f"{cfg['vision']} 格", f"{out['vision']} 格").replace(old_len, new_len)
     return out

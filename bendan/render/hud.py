@@ -77,7 +77,7 @@ def result_html(session):
     color = "#2a9d8f" if ok else "#d62828"
     title = "🎉 過關！" if ok else "💀 失敗"
     rows = "".join(f"<tr><td>{html.escape(k)}</td><td style='text-align:right'>{v:+d}</td></tr>"
-                   for k, v in r["breakdown"].items())
+                   for k, v in r["breakdown"].items() if v != 0)
     par = f" / 標準 {r['par']} 句" if r.get("par") else ""
     ach = "".join(f"<div>🏅 <b>{html.escape(a['icon'] + ' ' + a['name'])}</b>：{html.escape(a['desc'])}</div>"
                   for a in session.new_achievements)

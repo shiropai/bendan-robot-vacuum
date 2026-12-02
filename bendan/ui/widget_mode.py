@@ -132,9 +132,9 @@ GAME_CSS = """
 .bd-bench .bd-best{background:#e7f7ea;font-weight:bold}
 .bd-benchmeta{font-size:12px;color:#666;margin:2px 0}
 .bd-cam{background:#ffb703!important;border-color:#c98a00!important;font-weight:bold}
-.bd-stats{position:absolute;top:8px;left:8px;z-index:2;background:rgba(0,0,0,.62);color:#9ef7c8;font:12px/1.5 ui-monospace,monospace;padding:5px 9px;border-radius:8px;pointer-events:none;white-space:pre}
+.bd-stats{position:absolute;top:36px;left:8px;z-index:4;background:rgba(0,0,0,.62);color:#9ef7c8;font:12px/1.5 ui-monospace,monospace;padding:5px 9px;border-radius:8px;pointer-events:none;white-space:pre}
 .bendan-game{background:#fffdf8;border:2px solid #e9c46a;border-radius:16px;padding:10px 12px;color:#222;
-  max-width:1200px;box-sizing:border-box;font-family:-apple-system,'PingFang TC','Noto Sans TC','Microsoft JhengHei',sans-serif}
+  max-width:1200px;box-sizing:border-box;overflow-x:auto;font-family:-apple-system,'PingFang TC','Noto Sans TC','Microsoft JhengHei',sans-serif}
 .bendan-game.bendan-popped,.bendan-game:fullscreen{max-width:none;border:none;border-radius:0;min-height:100vh;overflow:auto}
 body.bendan-popup-body{overflow:auto!important;margin:0;background:#fffdf8!important;position:static!important}
 .bendan-main{display:flex!important;flex-flow:row wrap!important;gap:12px;align-items:flex-start}
@@ -173,17 +173,18 @@ body.bendan-popup-body{overflow:auto!important;margin:0;background:#fffdf8!impor
 .bd-3dbar .bd-btn{background:rgba(255,255,255,.88);font-size:13px;padding:4px 8px}
 .bd-3dbar .bd-btn.on{background:#ffb703;border-color:#c98a00;font-weight:bold}
 .bd-3dhint{position:absolute;left:10px;bottom:8px;font-size:11px;color:#fff;background:rgba(0,0,0,.35);border-radius:6px;padding:1px 6px;pointer-events:none}
-.bd-rec{display:none;position:absolute;left:12px;top:10px;font:bold 13px monospace;color:#ff4d4d;text-shadow:0 0 3px #000;pointer-events:none}
+.bd-rec{display:none;position:absolute;left:12px;top:10px;z-index:4;font:bold 13px monospace;color:#ff4d4d;text-shadow:0 0 3px #000;pointer-events:none}
 .bd-cctv .bd-rec{display:block}
 .bd-cctv canvas{filter:grayscale(.45) contrast(1.15) brightness(1.05)}
 .bd-cctv:after{content:'';position:absolute;inset:0;border-radius:12px;pointer-events:none;
   background:repeating-linear-gradient(0deg,rgba(0,0,0,.08) 0 2px,transparent 2px 4px),radial-gradient(ellipse at center,transparent 55%,rgba(0,0,0,.45))}
-.bd-3dover{display:none;position:absolute;left:0;right:0;top:42%;text-align:center;font-size:40px;font-weight:bold;
-  color:#2a9d8f;background:rgba(255,255,255,.85);padding:6px 0}
+.bd-3dover{display:none;position:absolute;left:0;right:0;top:42%;z-index:5;text-align:center;font-size:40px;font-weight:bold;
+  color:#2a9d8f;background:rgba(255,255,255,.85);padding:6px 0;pointer-events:none}
 .bd-3dmsg{padding:40px;text-align:center;color:#666}
-.bd-recbadge{display:none;position:absolute;right:10px;top:10px;font:bold 13px system-ui,sans-serif;color:#fff;background:rgba(214,40,40,.85);border-radius:8px;padding:3px 9px;pointer-events:none;animation:bdblink 1.6s infinite}
-.bd-recdone{display:none;position:absolute;right:10px;bottom:8px;font-size:13px;background:rgba(255,255,255,.92);border-radius:8px;padding:3px 9px}
+.bd-recbadge{display:none;position:absolute;right:10px;top:10px;z-index:6;max-width:calc(100% - 24px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:bold 13px system-ui,sans-serif;color:#fff;background:rgba(214,40,40,.85);border-radius:8px;padding:3px 9px;pointer-events:none;animation:bdblink 1.6s infinite}
+.bd-recdone{display:none;position:absolute;right:10px;bottom:8px;z-index:6;max-width:calc(100% - 24px);font-size:13px;background:rgba(255,255,255,.92);border-radius:8px;padding:3px 9px}
 .bd-recbtn .bd-rec-on{display:none}.bd-recording .bd-recbtn .bd-rec-on{display:inline}.bd-recording .bd-recbtn .bd-rec-off{display:none}.bd-recording .bd-recbtn{background:#d62828;color:#fff;border-color:#9b1c1c}
+.bd-cam-locked .bd-lockbtn{background:#ffb703;border-color:#c98a00;font-weight:bold}
 kbd{border:1px solid #bbb;border-bottom-width:2px;border-radius:4px;padding:0 4px;font-size:11px;background:#fafafa}
 """
 
@@ -240,6 +241,7 @@ var tries = 0;
       else if (act === 'quality') { var b4 = root.__bendan3d; if (b4 && b4.cycleQuality) b4.cycleQuality(); }
       else if (act === 'stats') { var b5 = root.__bendan3d; if (b5 && b5.toggleStats) b5.toggleStats(); }
       else if (act === 'rec') { var b6 = root.__bendan3d; if (b6 && b6.toggleRec) b6.toggleRec(); else toast('🎬 3D 畫面還沒載入好，等一下再按。', 5000); }
+      else if (act === 'rec-lock') { var b7 = root.__bendan3d; if (b7 && b7.toggleAutoCut) b7.toggleAutoCut(); else toast('🔒 3D 畫面還沒載入好，等一下再按。', 5000); }
       else if (act === 'mic') { if (micMode() !== 'whisper') mic(a); }
       else if (act === 'close-toast') { var t = q('.bd-toast'); if (t) t.style.display = 'none'; }
       return;
@@ -683,8 +685,9 @@ class WidgetGame:
                 "<button class='bd-btn' data-act='stats' title='顯示 FPS、每張畫面的繪圖次數'>📈 效能</button>"
                 "<button class='bd-btn bd-cam' data-act='cam' title='按一下換下一個視角：跟隨 → 笨笨視角 → 俯瞰 → 監視器'>"
                 "🎥 換視角</button>"
-                "<button class='bd-btn bd-recbtn' data-act='rec' title='把 3D 畫面（含字幕和音效）錄成影片檔；錄影時每 5 秒自動換機位：跟隨 → 監視器 → 笨笨視角 → 俯瞰'>"
+                "<button class='bd-btn bd-recbtn' data-act='rec' title='把 3D 畫面（含字幕和音效）錄成影片檔；錄影時可搭配「🔒 鎖定機位」決定是否每 5 秒自動換機位'>"
                 "<span class='bd-rec-off'>🎬 錄影</span><span class='bd-rec-on'>⏹ 停止錄影</span></button>"
+                "<button class='bd-btn bd-lockbtn' data-act='rec-lock' title='切換錄影時是否鎖定目前視角（預設每 5 秒自動換機位）'>🔒 鎖定機位</button>"
                 f"</div></div>{closer}")
 
     # ---------- 玩家操作 ----------
@@ -852,6 +855,8 @@ class WidgetGame:
         self.events.extend(self.session.stop())
         if self.future_info:
             self.future_info["discard"] = True
+        self.btn_info.value = False
+        self.extra.value = ""
         self._show_title(True)
         self.dirty = True
 
@@ -878,6 +883,8 @@ class WidgetGame:
         if self.future_info:
             self.future_info["discard"] = True
         self.events.clear()
+        self.btn_info.value = False
+        self.extra.value = ""
         self._set_dropdown(self.session.game.level_id)
 
     def _next_unlocked(self):
