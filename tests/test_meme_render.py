@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from bendan.gameplay.memes import MEMES, POOLS
 from bendan.render.scene import scene_html, scene_state
 from bendan.session import NullLogger, Session
@@ -44,6 +46,7 @@ def test_session_meme_scolded_thinking_normal():
 
 
 def test_widget_render_passes_meme_into_scene():
+    pytest.importorskip("ipywidgets")
     from bendan.ui import widget_mode
     ui = widget_mode.WidgetGame(level=1, mode="silly", tick=0.5, seed=1, tts=False)
     try:

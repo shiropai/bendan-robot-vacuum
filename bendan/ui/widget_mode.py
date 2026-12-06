@@ -61,7 +61,7 @@ WIDGET_HELP = re.sub(r"<b>斜線指令</b>.*?<br>", "", HELP, count=1, flags=re.
 
 
 def session_meme(s, thinking=False):
-    """笨笨頭上要飄哪張迷因圖（id 或 None）。呼叫時要拿著 s.lock。
+    """笨笨頭上要飄哪張迷因圖（id 或 None）。_render 會在 s.lock 裡面呼叫它，拿到一致的快照。
 
     語氣標籤（罵人…）只有遊戲模式才算（mood 是遊戲機制；非遊戲模式可能沒有或不該用）。
     """
@@ -278,9 +278,9 @@ var tries = 0;
     if (e.key === 'Escape') { e.preventDefault(); clickBtn('bendan-stop'); return; }
     if (typing(e) || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     var k = (e.key || '').toLowerCase();
-    if (k === 'f') { e.preventDefault(); fullscreen(); }
-    else if (k === 'h') { e.preventDefault(); setUIHidden(!isUIHidden(), true); }
-    else if (k === 'n') { e.preventDefault(); toggleNight(); }
+    if (k === 'f') { e.preventDefault(); e.stopPropagation(); fullscreen(); }
+    else if (k === 'h') { e.preventDefault(); e.stopPropagation(); setUIHidden(!isUIHidden(), true); }
+    else if (k === 'n') { e.preventDefault(); e.stopPropagation(); toggleNight(); }
   }, true);
   function typing(e) {                                  // 正在輸入框打字時，F／H／N 是字不是快捷鍵
     var t = e.target;
@@ -361,7 +361,11 @@ var tries = 0;
   // ⛶ 全螢幕版面由 root 的 class bd-fs 決定（CSS 在 GAME_CSS）：真正的全螢幕只是在這裡切換它，彈出視窗裡全螢幕也一樣。
   // 自動化（無頭 Chrome 不方便用 Fullscreen API）直接 root.classList.add('bd-fs') 就是完全相同的滿版版面。
   root.tabIndex = -1;                                   // 點 3D 畫面也會讓遊戲拿到焦點，F／H／N 快捷鍵才收得到
-  root.addEventListener('fullscreenchange', function () { root.classList.toggle('bd-fs', root.ownerDocument.fullscreenElement === root); });
+  root.addEventListener('fullscreenchange', function () {
+    var fs = root.ownerDocument.fullscreenElement === root;
+    root.classList.toggle('bd-fs', fs);
+    if (!fs) root.classList.remove('bd-noui');          // 離開全螢幕時把介面叫回來，平常版面不會卡在藏起來的狀態
+  });
   function isUIHidden() { return root.classList.contains('bd-noui'); }
   function setUIHidden(on, notify) {                    // 🙈 隱藏介面：只剩 3D 畫面（root 的 class bd-noui）
     root.classList.toggle('bd-noui', !!on);

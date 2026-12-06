@@ -1063,7 +1063,7 @@
       lamps.forEach(function (l) { if (l.userData.light) l.userData.light.intensity = dk ? 0 : 7; l.userData.disc.material = dk ? lampOff : lampOn; });
     }
     function setNight(on) {
-      if (dark) { toast('🌙 這一關本來就是暗的，夜間模式不用再開。', 4000); return false; }
+      if (on && dark) { toast('🌙 這一關本來就是暗的，夜間模式不用再開。', 4000); return night; }   // 只擋「打開」；關掉永遠可以
       night = !!on;
       root.classList.toggle('bd-night', night);
       applyLighting(); lastActive = performance.now();
@@ -1455,7 +1455,7 @@
     function setQuality(q, auto) {
       if (!QUALITY[q]) return quality;
       quality = q; Q = QUALITY[q];
-      if (!auto) { try { localStorage.setItem('bendan-quality', q); } catch (e) {} }
+      if (!auto) { try { localStorage.setItem('bendan-quality', q); } catch (e) { /* 儲存被停用（隱私模式、沙盒 iframe）：只是這次的選擇記不住，不影響遊戲 */ } }
       renderer.shadowMap.enabled = Q.shadow > 0; robotBlob.visible = !renderer.shadowMap.enabled;
       if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
       sun.shadow.mapSize.set(Q.shadow || 512, Q.shadow || 512);

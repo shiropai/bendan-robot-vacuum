@@ -56,7 +56,8 @@ def test_fullscreen_layout_css_fills_viewport():
 
 def test_fullscreen_api_just_toggles_bd_fs_class():
     assert "root.addEventListener('fullscreenchange'" in GAME_JS
-    assert "root.classList.toggle('bd-fs', root.ownerDocument.fullscreenElement === root)" in GAME_JS
+    assert "var fs = root.ownerDocument.fullscreenElement === root;" in GAME_JS
+    assert "root.classList.toggle('bd-fs', fs);" in GAME_JS
     # 3D 畫布高度：全螢幕版面用 host 的實際高度，平常才是 寬×0.6
     fit = _js_function(SCENE3D_JS, "fitCanvas")
     assert "root.classList.contains('bd-fs')" in fit
@@ -123,5 +124,24 @@ def test_night_mode_is_visual_only():
     light = _js_function(SCENE3D_JS, "applyLighting")
     assert "var dk = dark || night;" in light and "ceilMat.emissiveIntensity" in light
     night = _js_function(SCENE3D_JS, "setNight")
-    assert "if (dark)" in night and "bd-night" in night
+    assert "if (on && dark)" in night and "bd-night" in night
+    assert "if (dark)" not in night                      # 暗關卡只擋「打開」，關掉夜間永遠可以
     assert "night" not in _js_function(SCENE3D_JS, "update").replace("applyLighting", "")
+
+
+def test_leaving_fullscreen_restores_ui():
+    i = GAME_JS.index("root.addEventListener('fullscreenchange'")
+    handler = GAME_JS[i:GAME_JS.index("});", i)]
+    assert "if (!fs) root.classList.remove('bd-noui');" in handler
+
+
+def test_shortcut_keys_stop_propagation():
+    for k, call in (("f", "fullscreen();"), ("h", "setUIHidden(!isUIHidden(), true);"), ("n", "toggleNight();")):
+        assert f"if (k === '{k}') {{ e.preventDefault(); e.stopPropagation(); {call} }}" in GAME_JS
+
+
+def test_night_off_always_allowed_on_dark_level():
+    night = _js_function(SCENE3D_JS, "setNight")
+    guard, rest = night.split("night = !!on;")
+    assert "on && dark" in guard and "return night;" in guard
+    assert "root.classList.toggle('bd-night', night);" in rest
