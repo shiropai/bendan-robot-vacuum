@@ -20,6 +20,10 @@
   實測課程 JupyterHub（JupyterLab 4.6、ipywidgets 8）：只有 widgets 擴充套件、沒有 jupyter-server-proxy／voila，
   所以沒辦法另開一個網頁伺服器；這是不用裝東西就能做到「彈出式遊戲視窗」的方法。
 - 鍵盤：Enter 送出（中文輸入法選字時不會誤送）、Esc＝停！、↑／↓ 叫出之前講過的指令；點指令紀錄可以把那句放回輸入框。
+  不在輸入框打字時：F＝全螢幕、H＝隱藏／顯示介面（只剩 3D 畫面，方便錄影）、N＝🌙 夜間（純畫面效果，不影響遊戲）。
+- ⛶ 全螢幕：3D 畫面滿版（100vw×100vh），按鈕列、對話框、輸入框、狀態面板半透明疊在畫面上。版面由遊戲根元素上的
+  class `bd-fs` 決定，真正的全螢幕只是在 fullscreenchange 時切換它；自動化腳本（無頭 Chrome）直接加 `bd-fs` 就是同一個版面。
+  `bd-noui`＝隱藏介面；JS 介面在 `root.__bendanUI`（`hideUI(bool)`、`isUIHidden()`、`fullscreen()`、`isFullscreenLayout()`）。
 - 🎤 語音輸入：
   - 有 Whisper（`bendan.voice`，在自己電腦上跑）：**按住 🎤 講話、放開送出**（只點一下＝開始錄，再點一下結束）。
     瀏覽器錄 16 kHz WAV → 透過一個隱藏的 widget 交給 Python → Whisper 在背景執行緒轉文字 → 當成指令送出。
@@ -40,6 +44,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .. import llm
+from ..gameplay.memes import pick_meme
 from ..gameplay.progress import Progress
 from ..gameplay.scoring import stars_text
 from ..render import bubble_html, history_html, side_html
@@ -53,6 +58,19 @@ from .commands import COAX_LINES, HELP, change_level, handle_slash
 COVER = Path(__file__).resolve().parent.parent / "assets" / "cover.jpg"
 LEVEL_CMD_RE = re.compile(r"^\s*/(levels?|next|unlock)\b", re.I)    # 遊戲中不能換關（要回主畫面選）
 WIDGET_HELP = re.sub(r"<b>斜線指令</b>.*?<br>", "", HELP, count=1, flags=re.S)
+
+
+def session_meme(s, thinking=False):
+    """笨笨頭上要飄哪張迷因圖（id 或 None）。_render 會在 s.lock 裡面呼叫它，拿到一致的快照。
+
+    語氣標籤（罵人…）只有遊戲模式才算（mood 是遊戲機制；非遊戲模式可能沒有或不該用）。
+    """
+    g = s.game
+    mood = getattr(s, "mood", None) if getattr(s, "gameplay", False) else None
+    cur = getattr(s, "current", None)
+    return pick_meme(emotion=getattr(s, "emotion", None), tags=tuple(getattr(mood, "turn_tags", None) or ()),
+                     thinking=bool(thinking), damaged=g.damage > 0, over=g.failed or "",
+                     events=cur.get("events", ()) if cur else (), turn=getattr(s, "n_commands", 0))
 
 
 def cover_html():
@@ -146,6 +164,36 @@ body.bendan-popup-body{overflow:auto!important;margin:0;background:#fffdf8!impor
 .bendan-inputrow .widget-button{height:38px;font-size:14px}
 .bendan-game .bendan-board{max-height:62vh}
 .bendan-popped .bendan-board,.bendan-game:fullscreen .bendan-board{max-height:70vh}
+.bendan-game:focus{outline:none}
+/* ⛶ 全螢幕遊戲版面（root 加上 bd-fs）：3D 畫面滿版在最底層，其他介面半透明疊在上面；拿掉 bd-fs 就回到原本的版面 */
+.bendan-game.bd-fs{position:fixed!important;inset:0;width:100vw!important;height:100vh!important;max-width:none;margin:0;padding:0;
+  border:none;border-radius:0;overflow:hidden;z-index:2147483000;background:#000}
+/* JupyterLab 的面板有 contain:strict 和 z-index（position:fixed 會被困在面板裡、被側邊欄蓋住）：bd-fs 時暫時把祖先的這些拿掉 */
+*:has(.bendan-game.bd-fs){contain:none!important;transform:none!important;filter:none!important;z-index:auto!important}
+.bd-fs .bd-titlescreen{height:100vh;aspect-ratio:auto;margin:0;border-radius:0}
+.bd-fs .bd-gamescreen{position:fixed!important;inset:0;z-index:1;pointer-events:none;padding:6px 10px;box-sizing:border-box;gap:4px}
+.bd-fs .bd-3dhost{position:fixed;inset:0;width:100vw;height:100vh;z-index:-1;pointer-events:auto;background:#000}
+.bd-fs .bd-3dhost canvas{width:100%!important;height:100%!important;border-radius:0}
+.bd-fs .bd-topbar,.bd-fs .bendan-controls,.bd-fs .bendan-inputrow,.bd-fs .bendan-right,.bd-fs .bd-history,.bd-fs .bd-bubble,.bd-fs .bd-extra{pointer-events:auto}
+.bd-fs .bd-topbar,.bd-fs .bendan-controls,.bd-fs .bendan-inputrow{background:rgba(255,253,248,.78);border-radius:10px;padding:2px 8px;box-sizing:border-box}
+.bd-fs .bendan-controls,.bd-fs .bendan-inputrow{align-self:flex-start;max-width:100%}
+.bd-fs .bendan-inputrow{width:900px}
+.bd-fs .bendan-main{flex:1 1 auto!important;min-height:0;flex-flow:row nowrap!important;align-items:flex-start}
+.bd-fs .bendan-left{display:flex!important;flex-direction:column!important;justify-content:flex-end;align-self:stretch;min-width:0}
+.bd-fs .bd-boardw,.bd-fs .bendan-left .bd-keys,.bd-fs .bd-3dhint{display:none!important}
+.bd-fs .bd-bubble{opacity:.92;max-width:900px}
+.bd-fs .bd-history{max-height:16vh;overflow:auto;max-width:900px;background:rgba(255,255,255,.72);border-radius:10px}
+.bd-fs .bendan-right{flex:0 0 280px!important;min-width:0;max-height:45vh;overflow:auto;background:rgba(255,255,255,.72);font-size:12px}
+.bd-fs .bd-extra{max-height:40vh;overflow:auto;background:rgba(255,253,248,.94);border-radius:10px}
+.bd-fs .bd-rec{top:42%}
+.bd-fs .bd-stats{top:48%;left:12px}
+.bd-fs .bd-recbadge{top:auto;bottom:50%}
+.bd-fs .bd-toast{bottom:auto;top:110px}
+/* 🙈 隱藏介面（root 加上 bd-noui）：只剩 3D 畫布，乾淨的畫面方便錄影；提示 toast 不在這些元素裡，所以還看得到 */
+.bd-noui .bd-gamescreen>:not(.bendan-main),.bd-noui .bendan-right,.bd-noui .bendan-left>:not(.bd-board3dw),
+.bd-noui .bd-3dhost>:not(canvas){display:none!important}
+.bd-noui .bd-3dhost canvas{border-radius:0}
+.bd-night [data-act=night],.bd-fs [data-act=fullscreen]{background:#ffb703;border-color:#c98a00;font-weight:bold}
 .bd-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .bd-title{font-size:20px;font-weight:bold}
 .bd-btn{font-size:14px;padding:5px 10px;border-radius:8px;border:1px solid #bbb;background:#fff;cursor:pointer;margin-left:4px;color:#222}
@@ -227,8 +275,17 @@ var tries = 0;
       if (e.key === 'ArrowUp' && hist.length) { e.preventDefault(); hpos = Math.max(0, hpos - 1); i.value = hist[hpos]; return; }
       if (e.key === 'ArrowDown' && hist.length) { e.preventDefault(); hpos = Math.min(hist.length, hpos + 1); i.value = hist[hpos] || ''; return; }
     }
-    if (e.key === 'Escape') { e.preventDefault(); clickBtn('bendan-stop'); }
+    if (e.key === 'Escape') { e.preventDefault(); clickBtn('bendan-stop'); return; }
+    if (typing(e) || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    var k = (e.key || '').toLowerCase();
+    if (k === 'f') { e.preventDefault(); e.stopPropagation(); fullscreen(); }
+    else if (k === 'h') { e.preventDefault(); e.stopPropagation(); setUIHidden(!isUIHidden(), true); }
+    else if (k === 'n') { e.preventDefault(); e.stopPropagation(); toggleNight(); }
   }, true);
+  function typing(e) {                                  // 正在輸入框打字時，F／H／N 是字不是快捷鍵
+    var t = e.target;
+    return !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+  }
 
   root.addEventListener('click', function (e) {
     var a = e.target.closest('[data-act]');
@@ -237,6 +294,8 @@ var tries = 0;
       if (act === 'popout') popout();
       else if (act === 'dock') dock(false);
       else if (act === 'fullscreen') fullscreen();
+      else if (act === 'hideui') setUIHidden(true, true);
+      else if (act === 'night') toggleNight();
       else if (act === 'cam') { var b3 = root.__bendan3d; if (b3 && b3.cycleCam) b3.cycleCam(); }
       else if (act === 'quality') { var b4 = root.__bendan3d; if (b4 && b4.cycleQuality) b4.cycleQuality(); }
       else if (act === 'stats') { var b5 = root.__bendan3d; if (b5 && b5.toggleStats) b5.toggleStats(); }
@@ -299,6 +358,27 @@ var tries = 0;
     if (d.fullscreenElement) { d.exitFullscreen(); return; }
     if (root.requestFullscreen) root.requestFullscreen().catch(function (err) { toast('無法全螢幕：' + err.message); });
   }
+  // ⛶ 全螢幕版面由 root 的 class bd-fs 決定（CSS 在 GAME_CSS）：真正的全螢幕只是在這裡切換它，彈出視窗裡全螢幕也一樣。
+  // 自動化（無頭 Chrome 不方便用 Fullscreen API）直接 root.classList.add('bd-fs') 就是完全相同的滿版版面。
+  root.tabIndex = -1;                                   // 點 3D 畫面也會讓遊戲拿到焦點，F／H／N 快捷鍵才收得到
+  root.addEventListener('fullscreenchange', function () {
+    var fs = root.ownerDocument.fullscreenElement === root;
+    root.classList.toggle('bd-fs', fs);
+    if (!fs) root.classList.remove('bd-noui');          // 離開全螢幕時把介面叫回來，平常版面不會卡在藏起來的狀態
+  });
+  function isUIHidden() { return root.classList.contains('bd-noui'); }
+  function setUIHidden(on, notify) {                    // 🙈 隱藏介面：只剩 3D 畫面（root 的 class bd-noui）
+    root.classList.toggle('bd-noui', !!on);
+    if (notify && on) toast('🙈 介面藏起來了，只剩遊戲畫面。按 <kbd>H</kbd> 把介面叫回來。', 3500);
+    return isUIHidden();
+  }
+  function toggleNight() {
+    var b3 = root.__bendan3d;
+    if (b3 && b3.toggleNight) b3.toggleNight(); else toast('🌙 3D 畫面還沒載入好，等一下再按。', 5000);
+  }
+  // 給自動化腳本用（錄乾淨的畫面）：hideUI(true／false) 不跳提示；isUIHidden()；fullscreen() 切換真正的全螢幕
+  root.__bendanUI = { hideUI: function (on) { return setUIHidden(on, false); }, isUIHidden: isUIHidden, fullscreen: fullscreen,
+                      isFullscreenLayout: function () { return root.classList.contains('bd-fs'); } };
   // ---- 🎤 Whisper（Python 端辨識）：按住講話、放開送出；只點一下＝開始錄，再點一下結束 ----
   var recState = null, pressing = false, pressT = 0;
   function micMode() { var b = q('.bd-mic'); return b ? b.getAttribute('data-stt') : ''; }
@@ -558,7 +638,8 @@ class WidgetGame:
         self.bubble = W.HTML()
         self.history = W.HTML()
         self.keys = W.HTML("<div class='bd-keys'><kbd>Enter</kbd> 送出　<kbd>Esc</kbd> 停！　<kbd>↑</kbd><kbd>↓</kbd> "
-                           "叫出之前的指令　點紀錄裡的指令可以放回輸入框</div>")
+                           "叫出之前的指令　點紀錄裡的指令可以放回輸入框　<kbd>F</kbd> 全螢幕　<kbd>H</kbd> 隱藏介面　"
+                           "<kbd>N</kbd> 夜間</div>")
         self.extra = W.HTML()
         self.cmd = W.Text(placeholder="跟笨笨說話，按 Enter 送出（例如：請往前走一公尺然後吸）", continuous_update=False)
         self.btn_send = W.Button(description="送出", button_style="primary", layout=W.Layout(width="64px"))
@@ -629,7 +710,8 @@ class WidgetGame:
                        (self.title_screen, "bd-titlescreen"), (self.cover, "bd-coverbox"), (self.dd_level, "bd-levelpick"),
                        (self.level_info, "bd-levelinfo"), (self.btn_start, "bd-start"), (self.btn_back, "bd-back"),
                        (self.model_pick, "bd-modelpick"), (self.btn_bench, "bd-benchbtn"),
-                       (self.bench_panel, "bd-benchpanel")):
+                       (self.bench_panel, "bd-benchpanel"), (self.game_screen, "bd-gamescreen"),
+                       (self.board, "bd-boardw"), (self.board3d, "bd-board3dw"), (self.extra, "bd-extra")):
             w.add_class(cls)
         self.box = W.VBox([self.js, self.title_screen, self.game_screen, self.audio_in, self.assets3d, self.botw])
         self.box.add_class("bendan-game")
@@ -680,7 +762,9 @@ class WidgetGame:
                 f"</div><div>"
                 "<button class='bd-btn bd-hide-popped' data-act='popout' title='開一個獨立的遊戲視窗'>🪟 彈出視窗</button>"
                 "<button class='bd-btn bd-only-popped' data-act='dock'>⤓ 拉回 Notebook</button>"
-                "<button class='bd-btn' data-act='fullscreen'>⛶ 全螢幕</button>"
+                "<button class='bd-btn' data-act='fullscreen' title='3D 畫面滿版，介面疊在上面（鍵盤 F；Esc 離開）'>⛶ 全螢幕</button>"
+                "<button class='bd-btn' data-act='hideui' title='只留 3D 畫面，方便錄影（鍵盤 H 再叫回來）'>🙈 隱藏介面</button>"
+                "<button class='bd-btn' data-act='night' title='夜間燈光，純畫面效果、不影響遊戲（鍵盤 N）'>🌙 夜間</button>"
                 "<button class='bd-btn' data-act='quality' title='畫質：低（不要陰影、最省）→ 中（預設）→ 高（最漂亮）'>⚙️ 畫質</button>"
                 "<button class='bd-btn' data-act='stats' title='顯示 FPS、每張畫面的繪圖次數'>📈 效能</button>"
                 "<button class='bd-btn bd-cam' data-act='cam' title='按一下換下一個視角：跟隨 → 笨笨視角 → 俯瞰 → 監視器'>"
@@ -955,7 +1039,8 @@ class WidgetGame:
         s = self.session
         with s.lock:
             mood = s.mood.name if s.gameplay and s.mode == "silly" else None
-            board = scene_html(s.game, mood=mood, emotion=s.emotion, thinking=thinking, tick=self.tick_s)
+            board = scene_html(s.game, mood=mood, emotion=s.emotion, thinking=thinking, tick=self.tick_s,
+                               meme=session_meme(s, thinking))
             values = {
                 "board": board,
                 "side": side_html(s, self.events),

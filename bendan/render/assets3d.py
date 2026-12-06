@@ -1,4 +1,5 @@
-"""3D 素材包：家具（Kenney，CC0）＋會動的寵物（Quaternius，CC0），見 `bendan/assets/3d/LICENSE.md`。
+"""3D 素材包：家具（Kenney，CC0）＋會動的寵物（Quaternius，CC0），見 `bendan/assets/3d/LICENSE.md`；
+＋迷因反應圖（`bendan/assets/memes/*.jpg`，來源見 `bendan.gameplay.memes.SOURCE`）。
 
 第一次切到 3D 視角時，整包（約 2 MB）透過一個隱藏的 widget 送到瀏覽器一次，之後就不用再傳。
 用這種方式而不是讓瀏覽器自己去抓檔案，是因為課程 JupyterHub 和自己電腦的檔案網址不一樣，送資料最穩。
@@ -19,7 +20,11 @@ def asset_bundle_json():
         furniture[obj.stem] = {"obj": obj.read_text(encoding="utf-8"),
                                "mtl": mtl.read_text(encoding="utf-8") if mtl.exists() else ""}
     pets = {p.stem: base64.b64encode(p.read_bytes()).decode() for p in sorted((ASSET_DIR / "pets").glob("*.glb"))}
-    return json.dumps({"furniture": furniture, "pets": pets}, ensure_ascii=False).replace("</", "<\\/")
+    # 迷因反應圖（笨笨頭上飄的那張）：整包只送一次，每次重畫的 .bd-state 只帶 id
+    from ..gameplay.memes import MEMES, meme_path
+    memes = {m: "data:image/jpeg;base64," + base64.b64encode(meme_path(m).read_bytes()).decode()
+             for m in MEMES if meme_path(m).exists()}
+    return json.dumps({"furniture": furniture, "pets": pets, "memes": memes}, ensure_ascii=False).replace("</", "<\\/")
 
 
 def assets_html():
