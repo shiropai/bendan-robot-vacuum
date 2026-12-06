@@ -114,13 +114,47 @@ def test_widget_mode_ui_and_cross_level_reset():
     try:
         ui.btn_info.value = True
         assert ui.extra.value != ""
+        assert ui.extra.layout.display == "block"
         ui._on_back(None)
         assert ui.btn_info.value is False
         assert ui.extra.value == ""
+        assert ui.extra.layout.display == "none"
 
         ui.btn_info.value = True
         ui._after_level_change()
         assert ui.btn_info.value is False
         assert ui.extra.value == ""
+        assert ui.extra.layout.display == "none"
     finally:
         ui.quit()
+
+
+# ---------- 5. PR #10 風格版面、隱藏介面恢復、全螢幕 fallback 與迷因高度 ----------
+
+def test_pr10_dropdown_menu_and_non_shrinking_back_button():
+    ui = widget_mode.WidgetGame(level=1, mode="silly", tick=0.5, seed=1, tts=False)
+    try:
+        head = ui._head_html()
+        assert "class='bd-menu'" in head and "data-act='menu'" in head
+        assert "class='bd-menulist'" in head and "class='bd-mi" in head
+        assert "flex-shrink:0!important" in widget_mode.GAME_CSS
+        assert ".bd-menu-open .bd-menulist{display:block}" in widget_mode.GAME_CSS
+        # 成就／說明放在 controls 與 main 中間，點了立刻可見
+        assert ui.game_screen.children[2] is ui.extra
+    finally:
+        ui.quit()
+
+
+def test_hideui_focus_recovery_and_showui_escape_hatch():
+    loader = widget_mode._js_loader()
+    assert "data-act='showui'" in loader and "👁️ 顯示介面 (H)" in loader
+    assert ".bd-noui:not(.bd-noui-silent) .bd-showui{display:inline-flex}" in widget_mode.GAME_CSS
+    assert "root.focus({ preventScroll: true })" in widget_mode.GAME_JS
+    assert "document.addEventListener('keydown'" in widget_mode.GAME_JS
+    assert "act === 'showui'" in widget_mode.GAME_JS
+
+
+def test_fullscreen_css_fallback_and_meme_height():
+    assert "root.classList.add('bd-fs')" in widget_mode.GAME_JS
+    assert "if (root.classList.contains('bd-menu-open')) { menu(false); return; }" in widget_mode.GAME_JS
+    assert "memeSpr.position.y = 0.78;" in SCENE3D_JS

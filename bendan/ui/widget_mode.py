@@ -128,9 +128,10 @@ GAME_CSS = """
 .bd-levelpick label{color:#fff!important;font-weight:900;font-size:16px!important;text-shadow:0 2px 3px #000}
 .bd-levelinfo{position:absolute!important;bottom:12px;left:12px;z-index:3;max-width:42%;margin:0!important}
 .bd-levelinfo .bd-li{background:rgba(255,255,255,.9);border-radius:10px;padding:6px 10px;font-size:max(12px,1.5cqw);line-height:1.4;color:#333;box-shadow:0 2px 8px rgba(0,0,0,.25)}
-.bd-back{font-weight:bold!important;border-radius:10px!important}
-.bd-topbar{align-items:center;gap:6px}
-.bd-topbar>.widget-html{flex:1 1 auto}
+.bd-back{font-weight:bold!important;border-radius:10px!important;flex-shrink:0!important;min-width:86px!important;white-space:nowrap}
+.bd-topbar{align-items:center;gap:6px;overflow:visible!important}
+.bd-topbar>.widget-html{flex:1 1 auto;min-width:0;overflow:visible!important}
+.bd-topbar .widget-html-content{overflow:visible!important}
 .bd-3dbar{display:none!important}
 .bd-modelpick{position:absolute!important;top:12px;right:12px;z-index:3;width:auto!important;margin:0!important}
 .bd-modelpick .widget-label{color:#fff!important;font-weight:900;text-shadow:0 2px 3px #000}
@@ -194,8 +195,25 @@ body.bendan-popup-body{overflow:auto!important;margin:0;background:#fffdf8!impor
 .bd-noui .bd-3dhost>:not(canvas){display:none!important}
 .bd-noui .bd-3dhost canvas{border-radius:0}
 .bd-night [data-act=night],.bd-fs [data-act=fullscreen]{background:#ffb703;border-color:#c98a00;font-weight:bold}
-.bd-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.bd-title{font-size:20px;font-weight:bold}
+.bd-showui{display:none;position:fixed;right:14px;bottom:14px;z-index:2147483001;align-items:center;gap:4px;padding:6px 12px;
+  border-radius:999px;border:1px solid rgba(255,255,255,.35);background:rgba(15,29,43,.72);color:#fff;font-size:13px;font-weight:bold;
+  cursor:pointer;opacity:.55;transition:opacity .15s;backdrop-filter:blur(6px)}
+.bd-showui:hover{opacity:1}
+.bd-noui:not(.bd-noui-silent) .bd-showui{display:inline-flex}
+.bd-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:nowrap}
+.bd-head-info{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.bd-head-acts{display:flex;align-items:center;gap:4px;flex-shrink:0}
+.bd-menu{position:relative;display:inline-block}
+.bd-menubtn{min-width:38px;font-size:15px}
+.bd-menulist{display:none;position:absolute;right:0;top:calc(100% + 6px);min-width:190px;z-index:20;background:rgba(15,29,43,.95);
+  border-radius:12px;padding:6px;box-shadow:0 10px 26px rgba(0,0,0,.38);backdrop-filter:blur(8px)}
+.bd-menu-open .bd-menulist{display:block}
+.bd-mi{display:block;width:100%;text-align:left;background:none;border:0;color:#fff;padding:8px 12px;border-radius:8px;font-size:13px;
+  cursor:pointer;font-family:inherit;white-space:nowrap}
+.bd-mi:hover{background:rgba(255,255,255,.14)}
+.bd-night .bd-mi[data-act=night],.bd-cam-locked .bd-mi.bd-lockbtn{background:#ffb703;color:#222;font-weight:bold}
+.bd-extra-card{background:#fffdf7;border:1px solid #e3d5b8;border-radius:12px;padding:10px 14px;margin:4px 0 6px;max-height:360px;overflow-y:auto}
+.bd-title{font-size:20px;font-weight:bold;white-space:nowrap}
 .bd-btn{font-size:14px;padding:5px 10px;border-radius:8px;border:1px solid #bbb;background:#fff;cursor:pointer;margin-left:4px;color:#222}
 .bd-btn:hover{background:#fff3d6}
 .bd-only-popped{display:none}
@@ -265,6 +283,8 @@ var tries = 0;
     i.value = v; i.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
+  function menu(open) { root.classList.toggle('bd-menu-open', open === undefined ? !root.classList.contains('bd-menu-open') : open); }
+
   root.addEventListener('keydown', function (e) {
     var i = input();
     if (i && e.target === i) {
@@ -275,12 +295,26 @@ var tries = 0;
       if (e.key === 'ArrowUp' && hist.length) { e.preventDefault(); hpos = Math.max(0, hpos - 1); i.value = hist[hpos]; return; }
       if (e.key === 'ArrowDown' && hist.length) { e.preventDefault(); hpos = Math.min(hist.length, hpos + 1); i.value = hist[hpos] || ''; return; }
     }
-    if (e.key === 'Escape') { e.preventDefault(); clickBtn('bendan-stop'); return; }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (root.classList.contains('bd-menu-open')) { menu(false); return; }
+      if (root.classList.contains('bd-fs') && root.ownerDocument.fullscreenElement !== root) {
+        root.classList.remove('bd-fs', 'bd-noui', 'bd-noui-silent');
+        return;
+      }
+      clickBtn('bendan-stop'); return;
+    }
     if (typing(e) || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     var k = (e.key || '').toLowerCase();
     if (k === 'f') { e.preventDefault(); e.stopPropagation(); fullscreen(); }
     else if (k === 'h') { e.preventDefault(); e.stopPropagation(); setUIHidden(!isUIHidden(), true); }
     else if (k === 'n') { e.preventDefault(); e.stopPropagation(); toggleNight(); }
+  }, true);
+  // 隱藏介面後焦點可能掉回 JupyterLab：在 document 層補聽 H，確保隨時按 H 都叫得回來
+  document.addEventListener('keydown', function (e) {
+    if (!root.isConnected || !isUIHidden()) return;
+    if (root.contains(e.target) || typing(e) || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if ((e.key || '').toLowerCase() === 'h') { e.preventDefault(); e.stopPropagation(); setUIHidden(false, true); }
   }, true);
   function typing(e) {                                  // 正在輸入框打字時，F／H／N 是字不是快捷鍵
     var t = e.target;
@@ -289,24 +323,28 @@ var tries = 0;
 
   root.addEventListener('click', function (e) {
     var a = e.target.closest('[data-act]');
-    if (a) {
-      var act = a.getAttribute('data-act');
-      if (act === 'popout') popout();
-      else if (act === 'dock') dock(false);
-      else if (act === 'fullscreen') fullscreen();
-      else if (act === 'hideui') setUIHidden(true, true);
-      else if (act === 'night') toggleNight();
-      else if (act === 'cam') { var b3 = root.__bendan3d; if (b3 && b3.cycleCam) b3.cycleCam(); }
-      else if (act === 'quality') { var b4 = root.__bendan3d; if (b4 && b4.cycleQuality) b4.cycleQuality(); }
-      else if (act === 'stats') { var b5 = root.__bendan3d; if (b5 && b5.toggleStats) b5.toggleStats(); }
-      else if (act === 'rec') { var b6 = root.__bendan3d; if (b6 && b6.toggleRec) b6.toggleRec(); else toast('🎬 3D 畫面還沒載入好，等一下再按。', 5000); }
-      else if (act === 'rec-lock') { var b7 = root.__bendan3d; if (b7 && b7.toggleAutoCut) b7.toggleAutoCut(); else toast('🔒 3D 畫面還沒載入好，等一下再按。', 5000); }
-      else if (act === 'mic') { if (micMode() !== 'whisper') mic(a); }
-      else if (act === 'close-toast') { var t = q('.bd-toast'); if (t) t.style.display = 'none'; }
+    if (!a) {
+      if (!e.target.closest('.bd-menu')) menu(false);
+      var c = e.target.closest('[data-cmd]');
+      if (c) { var i = input(); if (i) { i.value = c.getAttribute('data-cmd'); i.focus(); } }
       return;
     }
-    var c = e.target.closest('[data-cmd]');
-    if (c) { var i = input(); if (i) { i.value = c.getAttribute('data-cmd'); i.focus(); } }
+    var act = a.getAttribute('data-act');
+    if (act !== 'menu' && a.closest('.bd-menulist')) menu(false);
+    if (act === 'menu') menu();
+    else if (act === 'popout') popout();
+    else if (act === 'dock') dock(false);
+    else if (act === 'fullscreen') fullscreen();
+    else if (act === 'hideui') setUIHidden(true, true);
+    else if (act === 'showui') setUIHidden(false, true);
+    else if (act === 'night') toggleNight();
+    else if (act === 'cam') { var b3 = root.__bendan3d; if (b3 && b3.cycleCam) b3.cycleCam(); }
+    else if (act === 'quality') { var b4 = root.__bendan3d; if (b4 && b4.cycleQuality) b4.cycleQuality(); }
+    else if (act === 'stats') { var b5 = root.__bendan3d; if (b5 && b5.toggleStats) b5.toggleStats(); }
+    else if (act === 'rec') { var b6 = root.__bendan3d; if (b6 && b6.toggleRec) b6.toggleRec(); else toast('🎬 3D 畫面還沒載入好，等一下再按。', 5000); }
+    else if (act === 'rec-lock') { var b7 = root.__bendan3d; if (b7 && b7.toggleAutoCut) b7.toggleAutoCut(); else toast('🔒 3D 畫面還沒載入好，等一下再按。', 5000); }
+    else if (act === 'mic') { if (micMode() !== 'whisper') mic(a); }
+    else if (act === 'close-toast') { var t = q('.bd-toast'); if (t) t.style.display = 'none'; }
   });
 
   function popout() {
@@ -356,7 +394,33 @@ var tries = 0;
   function fullscreen() {
     var d = root.ownerDocument;
     if (d.fullscreenElement) { d.exitFullscreen(); return; }
-    if (root.requestFullscreen) root.requestFullscreen().catch(function (err) { toast('無法全螢幕：' + err.message); });
+    if (root.classList.contains('bd-fs')) {
+      root.classList.remove('bd-fs', 'bd-noui', 'bd-noui-silent');
+      return;
+    }
+    if (root.requestFullscreen) {
+      try {
+        var p = root.requestFullscreen();
+        if (p && p.catch) p.catch(function () {
+          root.classList.add('bd-fs');
+          toast('⛶ 已切換為滿版遊戲畫面（按 F、Esc 或 ⛶ 退出）。', 3500);
+        });
+      } catch (err) {
+        root.classList.add('bd-fs');
+        toast('⛶ 已切換為滿版遊戲畫面（按 F、Esc 或 ⛶ 退出）。', 3500);
+        return;
+      }
+      // 內嵌 webview 可能靜默忽略 requestFullscreen：300ms 沒進入原生全螢幕時改用 CSS 滿版模式
+      setTimeout(function () {
+        if (d.fullscreenElement !== root && !root.classList.contains('bd-fs')) {
+          root.classList.add('bd-fs');
+          toast('⛶ 已切換為滿版遊戲畫面（按 F、Esc 或 ⛶ 退出）。', 3500);
+        }
+      }, 300);
+    } else {
+      root.classList.add('bd-fs');
+      toast('⛶ 已切換為滿版遊戲畫面（按 F、Esc 或 ⛶ 退出）。', 3500);
+    }
   }
   // ⛶ 全螢幕版面由 root 的 class bd-fs 決定（CSS 在 GAME_CSS）：真正的全螢幕只是在這裡切換它，彈出視窗裡全螢幕也一樣。
   // 自動化（無頭 Chrome 不方便用 Fullscreen API）直接 root.classList.add('bd-fs') 就是完全相同的滿版版面。
@@ -365,11 +429,15 @@ var tries = 0;
     var fs = root.ownerDocument.fullscreenElement === root;
     root.classList.toggle('bd-fs', fs);
     if (!fs) root.classList.remove('bd-noui');          // 離開全螢幕時把介面叫回來，平常版面不會卡在藏起來的狀態
+    if (!fs) root.classList.remove('bd-noui-silent');
   });
   function isUIHidden() { return root.classList.contains('bd-noui'); }
   function setUIHidden(on, notify) {                    // 🙈 隱藏介面：只剩 3D 畫面（root 的 class bd-noui）
-    root.classList.toggle('bd-noui', !!on);
-    if (notify && on) toast('🙈 介面藏起來了，只剩遊戲畫面。按 <kbd>H</kbd> 把介面叫回來。', 3500);
+    var hide = !!on;
+    root.classList.toggle('bd-noui', hide);
+    root.classList.toggle('bd-noui-silent', hide && !notify);
+    if (hide) { try { root.focus({ preventScroll: true }); } catch (e) {} }
+    if (notify && hide) toast('🙈 介面藏起來了，只剩遊戲畫面。按 <kbd>H</kbd> 或點右下角「👁️ 顯示介面」叫回來。', 3500);
     return isUIHidden();
   }
   function toggleNight() {
@@ -588,6 +656,7 @@ def _js_loader():
             + GAME_JS.replace("/*SCENE3D*/", SCENE3D_JS))
     handler = "new Function('el', " + json.dumps(code) + ")(this)"
     return (f"<style>{GAME_CSS}</style><div class='bd-toast'></div>"
+            "<button class='bd-showui' data-act='showui' title='恢復介面（快捷鍵 H）'>👁️ 顯示介面 (H)</button>"
             f"<img src='data:,' alt='' style='display:none' onerror=\"{html.escape(handler, quote=True)}\">")
 
 
@@ -640,7 +709,7 @@ class WidgetGame:
         self.keys = W.HTML("<div class='bd-keys'><kbd>Enter</kbd> 送出　<kbd>Esc</kbd> 停！　<kbd>↑</kbd><kbd>↓</kbd> "
                            "叫出之前的指令　點紀錄裡的指令可以放回輸入框　<kbd>F</kbd> 全螢幕　<kbd>H</kbd> 隱藏介面　"
                            "<kbd>N</kbd> 夜間</div>")
-        self.extra = W.HTML()
+        self.extra = W.HTML(layout=W.Layout(display="none"))
         self.cmd = W.Text(placeholder="跟笨笨說話，按 Enter 送出（例如：請往前走一公尺然後吸）", continuous_update=False)
         self.btn_send = W.Button(description="送出", button_style="primary", layout=W.Layout(width="64px"))
         self.mic = W.HTML(mic_html(getattr(stt, "label", "") if stt else ""))
@@ -704,7 +773,7 @@ class WidgetGame:
         topbar = W.HBox([self.btn_back, self.head])
         self.title_screen = W.Box([self.cover, self.dd_level, self.level_info, self.btn_start, self.model_pick,
                                    self.btn_bench, self.bench_panel])
-        self.game_screen = W.VBox([topbar, controls, main, self.extra])
+        self.game_screen = W.VBox([topbar, controls, self.extra, main])
         for w, cls in ((controls, "bendan-controls"), (inputrow, "bendan-inputrow"), (left, "bendan-left"),
                        (right, "bendan-right"), (main, "bendan-main"), (topbar, "bd-topbar"),
                        (self.title_screen, "bd-titlescreen"), (self.cover, "bd-coverbox"), (self.dd_level, "bd-levelpick"),
@@ -756,22 +825,25 @@ class WidgetGame:
         best = self.progress.stars(g.level_id) if self.progress.level(g.level_id).get("clears") else 0
         best = f"<span title='最佳紀錄'>{stars_text(best)}</span>" if best else ""
         closer = CLOSE_POPUP if self.closed else ""
-        return ("<div class='bd-head'><div><span class='bd-title'>🧹 笨笨掃地機</span>　"
+        return ("<div class='bd-head'><div class='bd-head-info'><span class='bd-title'>🧹 笨笨掃地機</span>"
                 f"<span style='font-size:17px;font-weight:bold;color:#7a4b00'>{html.escape(level_title(g.level_id))}</span> "
                 f"{best} <span style='font-size:13px;color:#555'>🧠 {html.escape(llm.COURSE_MODELS.get(llm.STATE.model, llm.model_name()))}</span>"
-                f"</div><div>"
-                "<button class='bd-btn bd-hide-popped' data-act='popout' title='開一個獨立的遊戲視窗'>🪟 彈出視窗</button>"
-                "<button class='bd-btn bd-only-popped' data-act='dock'>⤓ 拉回 Notebook</button>"
-                "<button class='bd-btn' data-act='fullscreen' title='3D 畫面滿版，介面疊在上面（鍵盤 F；Esc 離開）'>⛶ 全螢幕</button>"
-                "<button class='bd-btn' data-act='hideui' title='只留 3D 畫面，方便錄影（鍵盤 H 再叫回來）'>🙈 隱藏介面</button>"
-                "<button class='bd-btn' data-act='night' title='夜間燈光，純畫面效果、不影響遊戲（鍵盤 N）'>🌙 夜間</button>"
-                "<button class='bd-btn' data-act='quality' title='畫質：低（不要陰影、最省）→ 中（預設）→ 高（最漂亮）'>⚙️ 畫質</button>"
-                "<button class='bd-btn' data-act='stats' title='顯示 FPS、每張畫面的繪圖次數'>📈 效能</button>"
+                f"</div><div class='bd-head-acts'>"
                 "<button class='bd-btn bd-cam' data-act='cam' title='按一下換下一個視角：跟隨 → 笨笨視角 → 俯瞰 → 監視器'>"
                 "🎥 換視角</button>"
-                "<button class='bd-btn bd-recbtn' data-act='rec' title='把 3D 畫面（含字幕和音效）錄成影片檔；錄影時可搭配「🔒 鎖定機位」決定是否每 5 秒自動換機位'>"
+                "<button class='bd-btn bd-recbtn' data-act='rec' title='把 3D 畫面（含字幕和音效）錄成影片檔；可在 ⚙️ 選單鎖定機位'>"
                 "<span class='bd-rec-off'>🎬 錄影</span><span class='bd-rec-on'>⏹ 停止錄影</span></button>"
-                "<button class='bd-btn bd-lockbtn' data-act='rec-lock' title='切換錄影時是否鎖定目前視角（預設每 5 秒自動換機位）'>🔒 鎖定機位</button>"
+                "<button class='bd-btn' data-act='fullscreen' title='3D 畫面滿版，介面疊在上面（鍵盤 F；Esc 離開）'>⛶ 全螢幕</button>"
+                "<div class='bd-menu'><button class='bd-btn bd-menubtn' data-act='menu' title='更多選項'>⚙️</button>"
+                "<div class='bd-menulist'>"
+                "<button class='bd-mi bd-hide-popped' data-act='popout' title='開一個獨立的遊戲視窗'>🪟 彈出視窗</button>"
+                "<button class='bd-mi bd-only-popped' data-act='dock'>⤓ 拉回 Notebook</button>"
+                "<button class='bd-mi' data-act='hideui' title='只留 3D 畫面，方便錄影（鍵盤 H 再叫回來）'>🙈 隱藏介面</button>"
+                "<button class='bd-mi' data-act='night' title='夜間燈光，純畫面效果、不影響遊戲（鍵盤 N）'>🌙 夜間</button>"
+                "<button class='bd-mi bd-lockbtn' data-act='rec-lock' title='切換錄影時是否鎖定目前視角（預設每 5 秒自動換機位）'>🔒 鎖定機位</button>"
+                "<button class='bd-mi' data-act='quality' title='畫質：低（不要陰影、最省）→ 中（預設）→ 高（最漂亮）'>⚙️ 畫質</button>"
+                "<button class='bd-mi' data-act='stats' title='顯示 FPS、每張畫面的繪圖次數'>📈 效能</button>"
+                "</div></div>"
                 f"</div></div>{closer}")
 
     # ---------- 玩家操作 ----------
@@ -843,7 +915,9 @@ class WidgetGame:
         if slash is not None:
             if slash.get("changed"):
                 self._after_level_change()
-            self.extra.value = slash.get("html", "")
+            extra_html = slash.get("html", "")
+            self.extra.value = f"<div class='bd-extra-card'>{extra_html}</div>" if extra_html else ""
+            self.extra.layout.display = "block" if extra_html else "none"
             self.say = slash["say"]
             self.dirty = True
             return
@@ -941,12 +1015,18 @@ class WidgetGame:
             self.future_info["discard"] = True
         self.btn_info.value = False
         self.extra.value = ""
+        self.extra.layout.display = "none"
         self._show_title(True)
         self.dirty = True
 
     def _on_info(self, change):
         from ..render.hud import achievements_html
-        self.extra.value = (achievements_html(self.progress) + WIDGET_HELP) if change["new"] else ""
+        if change["new"]:
+            self.extra.value = f"<div class='bd-extra-card'>{achievements_html(self.progress)}{WIDGET_HELP}</div>"
+            self.extra.layout.display = "block"
+        else:
+            self.extra.value = ""
+            self.extra.layout.display = "none"
 
     def _reset(self, level):
         ok, msg = change_level(self.session, level)
@@ -969,6 +1049,7 @@ class WidgetGame:
         self.events.clear()
         self.btn_info.value = False
         self.extra.value = ""
+        self.extra.layout.display = "none"
         self._set_dropdown(self.session.game.level_id)
 
     def _next_unlocked(self):
