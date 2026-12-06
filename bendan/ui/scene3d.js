@@ -632,7 +632,7 @@
     // v9：頭上不再飄 emoji（🤔/😎…），改飄迷因圖；🚫 禁區標示仍用 sprite()。
     var MEME_SIZE = 0.55, memeImgs = {}, memeTex = {}, memeId = null;
     var memeSpr = new THREE.Sprite(new THREE.SpriteMaterial({ depthWrite: false, toneMapped: false, transparent: true }));
-    memeSpr.position.y = 0.95; memeSpr.renderOrder = 20; memeSpr.visible = false; memeSpr.scale.set(MEME_SIZE, MEME_SIZE, 1); robot.add(memeSpr);
+    memeSpr.position.y = 0.78; memeSpr.renderOrder = 20; memeSpr.visible = false; memeSpr.scale.set(MEME_SIZE, MEME_SIZE, 1); robot.add(memeSpr);
     function memeCanvasTex(img) {          // 圓角方框：細深色外框＋粗白邊＋圖
       return canvasTex(function (g, S) {
         function rr(x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
