@@ -21,8 +21,15 @@ FORBIDDEN_FILL = "#f6c9c4"
 EMOJI = {"cat": "🐱", "dog": "🐶", "lego": "🧱", "sock": "🧦", "cable": "➰", "poop": "💩", "puddle": "💧",
          "hole": "🕳️", "banana": "🍌", "toolbox": "🧰", "roach": "🪳"}
 MOOD_LID = {"開心": "#95d5b2", "普通": "#98c1d9", "不爽": "#f4a261", "鬧彆扭": "#e76f51"}
+# v10 沒有心情值了：機器人上蓋的顏色改看笨笨這句話的情緒（模型回的 emotion）
+EMOTION_LID = {"開心": "#95d5b2", "得意": "#95d5b2", "普通": "#98c1d9", "委屈": "#f4a261", "害怕": "#f4a261",
+               "生氣": "#e76f51"}
+
+
+def lid_color(mood=None, emotion=None):
+    return MOOD_LID.get(mood) or EMOTION_LID.get(emotion, "#98c1d9")
 EMOTION_ICON = {"開心": "😄", "委屈": "🥺", "生氣": "😠", "得意": "😎", "害怕": "😱"}
-FAIL_TEXT = {"owner_faint": "主人氣昏了", "out_of_battery": "沒電了", "time_up": "時間到", "exploded": "笨笨爆炸了"}
+FAIL_TEXT = {"out_of_battery": "沒電了", "time_up": "步數用完", "exploded": "笨笨爆炸了"}
 FONT = "'PingFang TC','Noto Sans TC','Microsoft JhengHei',sans-serif"
 EMOJI_FONT = "'Apple Color Emoji','Segoe UI Emoji','Noto Color Emoji',sans-serif"
 FOG = "#23263a"
@@ -166,7 +173,7 @@ def _top_svg(game, thinking, mood, emotion, robot=True):
         x, y = game.pos
         X, Y = C(x, y)
         cx, cy = X + CELL / 2, Y + CELL / 2
-        svg.add(f"<circle cx='{_f(cx)}' cy='{_f(cy)}' r='{CELL * 0.4:.1f}' fill='{MOOD_LID.get(mood, '#98c1d9')}' "
+        svg.add(f"<circle cx='{_f(cx)}' cy='{_f(cy)}' r='{CELL * 0.4:.1f}' fill='{lid_color(mood, emotion)}' "
                 "stroke='#22324a' stroke-width='3'/>")
         dx, dy = DIRS[game.facing]
         _arrow(svg, cx - dx * 6, cy - dy * 6, dx, dy, length=30, width=9)

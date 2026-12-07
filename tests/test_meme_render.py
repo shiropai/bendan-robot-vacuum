@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from bendan.gameplay.memes import MEMES, POOLS
+from bendan.gameplay.mood import Tone
 from bendan.render.scene import scene_html, scene_state
 from bendan.session import NullLogger, Session
 from bendan.world.game import Game
@@ -35,13 +36,13 @@ def test_session_meme_scolded_thinking_normal():
     with s.lock:
         assert session_meme(s) is None                                 # 什麼事都沒有
         assert session_meme(s, thinking=True) in POOLS["thinking"]
-        s.mood.turn_tags = ["罵人"]
+        s.last_tone = Tone(tags=["罵人"])                              # v10 沒有 mood：語氣標籤在 session.last_tone
         assert session_meme(s) in POOLS["scolded"]
-        s.mood.turn_tags = []
+        s.last_tone = None
         s.game.damage = 2
         assert session_meme(s) in POOLS["damaged"]
     off = Session(level_id=1, mode="silly", logger=NullLogger(), seed=1, gameplay=False)
-    off.mood.turn_tags = ["罵人"]                                       # 非遊戲模式不看語氣標籤
+    off.last_tone = Tone(tags=["罵人"])                                 # 非遊戲模式不看語氣標籤
     assert session_meme(off) is None
 
 
@@ -52,11 +53,11 @@ def test_widget_render_passes_meme_into_scene():
     try:
         s = ui.session
         with s.lock:
-            s.mood.turn_tags = ["罵人"]
+            s.last_tone = Tone(tags=["罵人"])
         ui._render(force=True)
         assert _state(ui.board.value)["robot"]["meme"] in POOLS["scolded"]
         with s.lock:
-            s.mood.turn_tags = []
+            s.last_tone = None
             s.emotion = None
         ui._render(force=True)
         assert _state(ui.board.value)["robot"]["meme"] is None

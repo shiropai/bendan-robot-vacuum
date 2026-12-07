@@ -10,7 +10,7 @@ import pytest
 from bendan.gameplay.memes import (BACKROOMS_TURNS, BANANA_STREAK, CAT_MEMES, CAT_ORDER, MEME_UNLOCKS, SCENE_ACTS,
                                    CatMemeTracker, act_chance, act_rolls, backrooms_due, meme_tier, pick_cat_meme,
                                    scene_extras, unlocked_acts)
-from bendan.render.scene import scene_html, scene_state
+from bendan.render.scene import scene_dynamic, scene_html, scene_state, scene_static
 from bendan.world.game import E, Game
 
 JS = Path(__file__).resolve().parent.parent.joinpath("bendan", "ui", "scene3d.js").read_text(encoding="utf-8")
@@ -29,7 +29,7 @@ def test_nothing_happening_is_none():
 def test_each_trigger():
     assert pick_cat_meme(over="exploded") == "oiia"
     assert pick_cat_meme(events=["exploded"]) == "oiia"
-    assert pick_cat_meme(over="out_of_battery") == "xp_shutdown"
+    assert pick_cat_meme(over="out_of_battery") == "sad_violin"
     assert pick_cat_meme(over="time_up") == "sad_violin"
     assert pick_cat_meme(over="owner_faint") == "sad_violin"
     assert pick_cat_meme(cleared=True) == "maxwell"
@@ -44,9 +44,8 @@ def test_each_trigger():
 
 
 def test_priority_order():
-    assert CAT_ORDER == ("oiia", "xp_shutdown", "sad_violin", "maxwell", "banana_cat", "scream_cat", "huh", "clap")
+    assert CAT_ORDER == ("oiia", "sad_violin", "maxwell", "banana_cat", "scream_cat", "huh", "clap")
     assert pick_cat_meme(over="exploded", tags=["罵人"], events=["docked"]) == "oiia"
-    assert pick_cat_meme(over="out_of_battery", events=["out_of_battery", "collision"]) == "xp_shutdown"
     assert pick_cat_meme(cleared=True, events=["docked"], tags=["罵人"], scold_streak=5) == "maxwell"
     assert pick_cat_meme(tags=["罵人"], scold_streak=3, roach_appeared=True, events=["collision"]) == "banana_cat"
     assert pick_cat_meme(emotion="害怕", scold_streak=3) == "huh"           # 香蕉貓只看「罵人」標籤
@@ -140,7 +139,8 @@ def test_tracker_thinking_ignores_stale_emotion():
 # ---------- 關卡解鎖＋機率 ----------
 def test_unlock_table_matches_levels_and_covers_everything():
     from bendan.world.levels import LEVELS
-    campaign = [k for k in LEVELS if k != "eval"]
+    # v10 多了測試模式專用的 "eval_home"（不是關卡）：這裡只比對依序解鎖的整數關卡
+    campaign = [k for k in LEVELS if isinstance(k, int)]
     assert [meme_tier(k) for k in campaign] == list(range(1, 12))
     assert meme_tier("eval") == 0 and unlocked_acts("eval") == frozenset()
     assert unlocked_acts(campaign[-1]) == frozenset(CAT_MEMES) | frozenset(SCENE_ACTS)
@@ -267,8 +267,11 @@ def page3d():
 
 
 def _push(pg, g, acts):
-    st = json.dumps(scene_state(g, acts=acts), ensure_ascii=False)
-    pg.evaluate("(s) => { document.querySelector('.bd-state').textContent = s; }", st)
+    # v10：靜態（.bd-static）和動態（.bd-state）分開送，skey 對得上才會更新；換一局時兩份都要換
+    st = json.dumps(scene_dynamic(g, acts=acts), ensure_ascii=False)
+    sst = json.dumps(scene_static(g), ensure_ascii=False)
+    pg.evaluate("([s, z]) => { document.querySelector('.bd-static').textContent = z; "
+                "document.querySelector('.bd-state').textContent = s; }", [st, sst])
     pg.wait_for_timeout(150)
 
 
@@ -313,13 +316,9 @@ def test_render_scene_acts_spawn_and_clean_up(page3d):
     pg.wait_for_timeout(4600)
     cm = _cm(pg)
     assert cm["chars"] == [] and not cm["backrooms"] and cm["hemi"] == hemi0
-    # XP 關機：畫面變暗；換一局（gid 變了）才恢复
-    _push(pg, g, {"acts": [["xp_shutdown", seq + 5]], "turn": 101})
-    pg.wait_for_timeout(2800)
-    assert _cm(pg)["exposure"] < 0.2
+    # 換一局（gid 變了）
     g2 = Game(1)
     _push(pg, g2, {"acts": [], "turn": 0})
-    assert _cm(pg)["exposure"] > 1
     # Tung Tung Tung Sahur：手動觸發，下一句指令就退場
     assert pg.evaluate("() => document.querySelector('.bendan-game').__bendan3d.playAct('tung_sahur')")
     assert "tung_sahur" in _cm(pg)["chars"]

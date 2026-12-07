@@ -1,10 +1,12 @@
 """課程伺服器的三個模型：可以切換、Qwen3 自動 /no_think、跑分頁。"""
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from bendan import llm
 from bendan.evaluation.benchmark import bench_html
+from bendan.world import Game
 
 
 class FakeClient:
@@ -62,12 +64,14 @@ def test_title_screen_has_model_picker_and_bench_button(progress):
     from bendan.ui.widget_mode import WidgetGame
     ui = WidgetGame(0, "serious", tick=0.01, progress=progress, seed=0)
     try:
-        assert ui.model_pick in ui.title_screen.children and ui.btn_bench in ui.title_screen.children
+        assert ui.model_pick in ui.settings_panel.children and ui.bench_panel in ui.test_panel.children
         assert ui.model_pick.disabled                      # 離線 FakeLLM：只有一個「大腦」，不能切
-        ui.btn_bench.value = True
-        assert ui.bench_panel.layout.display == "block" and "跑分" in ui.bench_panel.value
-        ui.btn_bench.value = False
-        assert ui.bench_panel.layout.display == "none"
+        ui.btn_test.value = True                           # 🧪 測試：看最近一次的紀錄（還沒有就提示怎麼開始）
+        assert ui.test_panel.layout.display == "flex" and "開始測試" in ui.bench_panel.value
+        ui.btn_settings.value = True                       # 兩個面板一次只開一個
+        assert ui.test_panel.layout.display == "none" and not ui.btn_test.value
+        ui.btn_settings.value = False
+        assert ui.settings_panel.layout.display == "none"
     finally:
         ui.quit()
 
@@ -147,3 +151,58 @@ def test_agent_records_the_output_format():
     from bendan.agent import Agent
     from bendan.world import Game
     assert Agent("silly").think(Game(1), "往前")["format"] == "fake"
+
+
+class StreamClient(FakeClient):
+    """會串流的假伺服器：stream=True 時一次吐幾個字。"""
+
+    def _create(self, **kw):
+        self.sent.append(kw)
+        if not kw.get("stream"):
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=self.reply))])
+        return (SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=self.reply[i:i + 4]))])
+                for i in range(0, len(self.reply), 4))
+
+
+def test_streaming_hands_over_text_as_it_arrives(course_server):
+    """v10 先講話再動：串流時每收到一段就交出目前的全文；回傳值還是整段。"""
+    reply = '{"say": "右轉、前進！", "emotion": "得意", "actions": [{"op": "turn_right"}]}'
+    llm.STATE.client = StreamClient(reply)
+    llm.set_model("qwen2.5:7b")
+    seen = []
+    assert llm.chat([{"role": "user", "content": "右轉"}], on_text=seen.append) == reply
+    assert llm.STATE.client.sent[-1]["stream"] is True and len(seen) > 3 and seen[-1] == reply
+    assert all(b.startswith(a) for a, b in zip(seen, seen[1:]))
+    llm.chat([{"role": "user", "content": "右轉"}])                  # 沒給 on_text → 一般呼叫
+    assert llm.STATE.client.sent[-1]["stream"] is False
+
+
+def test_streaming_falls_back_when_the_server_cannot(course_server):
+    llm.STATE.client = FakeClient('{"say": "好", "emotion": "普通", "actions": []}')   # stream=True 也回一般格式
+    llm.set_model("qwen2.5:7b")
+    try:
+        out = llm.chat([{"role": "user", "content": "往前"}], on_text=lambda t: None)
+        assert out.startswith('{"say": "好"') and llm.STATE.stream_supported is False
+        assert llm.STATE.client.sent[-1]["stream"] is False
+    finally:
+        llm.STATE.stream_supported = True
+
+
+def test_reply_schema_puts_say_first():
+    from bendan.agent.parsing import REPLY_SCHEMA, early_say
+    assert list(REPLY_SCHEMA["properties"]) == ["say", "emotion", "actions"]
+    assert early_say('{"say": "好喔') is None and early_say('{"say": "好喔", "emo') == "好喔"
+    assert early_say('<think>\n</think>{"say": "说\\"停\\"就停"') == "說\"停\"就停"     # Qwen3、跳脫字元、簡轉繁
+    assert early_say('{"say": "  ", "actions"') is None
+
+
+def test_agent_says_before_the_actions_arrive():
+    from bendan.agent import Agent
+    g = Game(1)
+    llm.STATE.fake.think_time = (0.05, 0.05)
+    heard = []
+    t0 = time.perf_counter()
+    res = Agent("serious", seed=0).think(g, "往前走兩格", on_say=lambda s: heard.append((s, time.perf_counter() - t0)))
+    total = time.perf_counter() - t0
+    assert res["ok"] and heard and heard[0][0] == res["say"] and heard[0][1] < total
+    assert 0 < res["say_latency"] < res["latency"]

@@ -1,17 +1,18 @@
 """Session：完整 Agent 迴圈＋玩法系統＋非同步＋事件回饋＋Log。
 
 ```
-玩家指令 ─► preprocess（語氣分析→心情/血壓、禁區寫入記憶、「停」不經 LLM、決定笨笨要不要鬧彆扭）
-         ─► think（背景執行緒呼叫 LLM，畫面不卡住）
+玩家指令 ─► preprocess（語氣分析、禁區寫入記憶、「停」「回充」不經 LLM）
+         ─► think（背景執行緒呼叫 LLM，畫面不卡住；語氣只影響笨笨怎麼回話）
          ─► apply（記性差→截斷、恍神→改計畫、護欄→攔禁區，再放進佇列取代舊計畫）
-         ─► tick（每次走一步 → 突發事件 → 心情/血壓/分數 → 失敗判定）
+         ─► tick（每次走一步 → 突發事件 → 分數 → 失敗判定：只有「爆炸」和「步數用完」）
          ─► 計畫結束：寫 log、寫記憶；若被中斷 → 把事件回饋給 LLM 再回應一次（閉環）
          ─► 關卡結束：結算星級、檢查成就、存檔
 ```
 每一回合寫成一行 JSON 到 `logs/game_log.jsonl`，評估模組會自動算指標；
 同時記在 `session.history`（畫面上對話框下方的「指令紀錄」）。
 
-`gameplay=False` 會關掉心情／血壓／突發事件／計分（＝原始版本），評估時用來公平比較模型。
+`gameplay=False` 會關掉突發事件／恍神／計分（＝原始版本），評估時用來公平比較模型。
+v10：拿掉心情、主人血壓、電量、連擊；笨笨不會再「拒絕」指令（罵它只會頂嘴）。
 """
 import json
 import random
@@ -26,8 +27,9 @@ from pathlib import Path
 from . import config, llm
 from .world.units import fmt_len
 from .agent import Agent, Memory, actions_to_text, guard_forbidden, update_rules_from_text
-from .gameplay import (BloodPressure, IncidentDirector, Mood, Progress, Scoreboard, analyze_tone,
-                       check_achievements, stars_text)
+from .gameplay import IncidentDirector, Progress, Scoreboard, Temper, analyze_tone, check_achievements, stars_text
+from .gameplay.mood import COMPLY, CONTRARY, IGNORE, TEMPER_EVENT, TEMPER_FLAG, contrary_actions
+from .llm.fake import parse_simple_command
 from .gameplay.quirks import limit_plan, maybe_quirk, quirk_chance
 from .world import INTERRUPT_EVENTS, QUIET_EVENTS, E, Game
 from .world.constants import MOVE_OPS
@@ -53,9 +55,9 @@ class NullLogger:
 
 
 def pick_quote(quotes):
-    """結算的「本關金句」：頂嘴（拒絕）＞出包後的回應＞生氣／委屈＞得意＞其他；同一級挑最長的。"""
+    """結算的「本關金句」：被罵之後的回嘴＞出包後的回應＞生氣／委屈＞得意＞其他；同一級挑最長的。"""
     def rank(q):
-        if q.get("refused"):
+        if q.get("refused") or q.get("insulted"):
             return 4
         if q.get("kind") == "feedback":
             return 3
@@ -66,7 +68,6 @@ def pick_quote(quotes):
 
 
 STOP_RE = re.compile(r"\s*(停|停止|停下|停下來|煞車|別動|stop)[!！。.\s]*", re.I)
-HOME_RE = re.compile(r"回充|充電|回家|回去充")
 # 整句只是「回去充電」→ 跟「停」一樣直接處理（實測：模型常在 return_home 前自己加「前進 5 公尺」，撞牆就回不了家）
 GO_HOME_RE = re.compile(r"\s*(請|麻煩|拜託)?\s*(你|笨笨)?\s*(快)?\s*(回到?充電座|回去充電座?|回充電座?|回充|回家|去充電)"
                         r"\s*(吧|啦|喔|了|好嗎|謝謝)?[!！。.~～\s]*")
@@ -115,9 +116,7 @@ class Session:
             self.game = Game(lid, seed=self.seed)
             cfg = self.game.cfg
             self.agent.memory = Memory()
-            self.mood = Mood(cfg.get("mood_start", 65))
-            self.bp = BloodPressure(cfg.get("bp_start", 10))
-            self.score = Scoreboard()
+            self.score = Scoreboard(gentle=not self.game.can_explode)
             specs = cfg.get("incidents", []) if self.gameplay else []
             self.director = IncidentDirector(specs, random.Random(self.rng.random()))
             self.event_counts, self.tone_counts = Counter(), Counter()
@@ -127,6 +126,10 @@ class Session:
             self.n_commands = 0
             self.last_command = None
             self.last_tone = None
+            self.temper = Temper()          # v10.1：罵它之後照不照做（程式決定；不顯示數字）
+            self.temper_rng = random.Random(f"temper-{self.seed}") if self.seed is not None else random.Random()
+            self.last_temper = COMPLY
+            self.last_contrary = None       # 唱反調時程式先算好的 (動作, 說明)
             self.last_source = "text"       # "text"＝打字、"voice"＝語音（指令紀錄會標 🎤）
             self.result = None             # 關卡結算（結束後才有）
             self.new_achievements = []
@@ -158,7 +161,7 @@ class Session:
     def quirk_chance(self):
         if not self.gameplay:
             return 0.0
-        return quirk_chance(self.game.cfg, self.mood, self.mode)
+        return quirk_chance(self.game.cfg, None, self.mode)
 
     def modifiers(self):
         """本關的難度標籤（畫面上顯示用）：[(圖示, 文字), ...]。"""
@@ -168,19 +171,19 @@ class Session:
         if cfg.get("route_hints", True) is False:
             out.append(("🧭", "導航壞了：要你指路"))
         if cfg.get("quirks"):
-            out.append(("🙃", f"恍神率 {self.quirk_chance():.0%}（看心情）"))
+            out.append(("🙃", f"恍神率 {self.quirk_chance():.0%}"))
         if cfg.get("max_plan"):
             out.append(("🧠", f"一次只記得 {cfg['max_plan']} 個動作"))
         if self.command_limit is not None:
             out.append(("💬", f"剩 {self.commands_left()} 句"))
         if g.step_limit:
             out.append(("⏱️", f"剩 {g.steps_left} 步"))
+        if cfg.get("command_cost"):
+            out.append(("🐢", f"每句話花 {cfg['command_cost']} 步"))
         if g.dark:
             out.append(("🌑", "停電：只看得到附近"))
         if cfg.get("vision"):
             out.append(("👓", f"笨笨只看得到 {fmt_len(cfg['vision'])} 內"))
-        if cfg.get("fatigue"):
-            out.append(("😪", f"會累：每句話心情 −{cfg['fatigue']}"))
         if not self.guard_allowed:
             out.append(("🛡️", "本關護欄停用"))
         elif self.guardrail:
@@ -212,7 +215,9 @@ class Session:
 
     # ---- 1) 玩家輸入的本地處理 ----
     def preprocess(self, command, source="text"):
-        """回傳 {"handled": bool, "say": str, "events": [...], "refuse": bool}。handled=True 代表不用問 LLM。"""
+        """回傳 {"handled": bool, "say": str, "events": [...], "refuse": False}。handled=True 代表不用問 LLM。
+
+        v10：笨笨不會再拒絕指令，"refuse" 永遠是 False（留著是為了相容舊的呼叫端）。"""
         with self.lock:
             if self.game.over:
                 return {"handled": True, "say": "這關已經結束囉！/reset 重來，或換下一關。", "events": [], "refuse": False}
@@ -221,16 +226,9 @@ class Session:
                 return {"handled": True, "say": "……來不及了。", "events": events, "refuse": False}
             tone = analyze_tone(command, self.last_command)
             self.last_command, self.last_tone, self.last_source = command, tone, source
-            if self.gameplay:
+            if self.gameplay and tone.tags:           # 語氣只記下來（成就、紀錄用），不影響分數
                 self.tone_counts.update(tone.tags)
-                tone_ev = []
-                if tone.tags:
-                    tone_ev.append(E("tone", f"🗣️ 語氣：{tone.describe()}（心情 {tone.delta:+d}）", tags=tone.tags))
-                tone_ev += self.mood.apply_tone(tone)
-                if self.game.cfg.get("fatigue"):          # 進階關卡：笨笨會累，每句話心情往下掉
-                    tone_ev += self.mood.apply(-self.game.cfg["fatigue"])
-                self.bp.add(tone.bp)
-                events += self._absorb(tone_ev, from_events=False)
+                events += self._absorb([E("tone", f"🗣️ 語氣：{tone.describe()}", tags=tone.tags)])
             events += self._absorb([E("rule", n) for n in update_rules_from_text(self.game, command)])
             if self.game.over:
                 return {"handled": True, "say": "……", "events": events, "refuse": False}
@@ -242,9 +240,29 @@ class Session:
                    "raws": [], "latency": 0.0}
             return {"handled": True, "say": res["say"], "events": events + self.apply(command, res, kind="home"),
                     "refuse": False}
-        refuse = (self.gameplay and self.mode == "silly" and not tone.coaxing and not HOME_RE.search(command)
-                  and self.mood.should_refuse(self.rng))
-        return {"handled": False, "say": "", "events": events, "refuse": refuse}
+        with self.lock:
+            events += self._command_cost()
+            if self.game.over:
+                return {"handled": True, "say": "……想太久了。", "events": events, "refuse": False}
+            # v10.1：這句照不照做由程式先決定（「停」「回充」上面已經處理，永遠照做）
+            self.last_temper = (self.temper.decide(tone, self.temper_rng, gentle=not self.game.can_explode)
+                                if (self.gameplay and self.agent.mode == "silly") else COMPLY)
+            # 唱反調：程式用規則解析主人要什麼、先算好反過來的動作（不靠模型：實測模型自己會先反一次）
+            self.last_contrary = (contrary_actions(parse_simple_command(command), self.temper_rng)
+                                  if self.last_temper == CONTRARY else None)
+        return {"handled": False, "say": "", "events": events, "refuse": False}
+
+    def _command_cost(self):
+        """v10「一句話兩件事」：每句要問 LLM 的指令花掉 command_cost 步（「停」「回充」、回饋回合不算）。"""
+        cost = self.game.cfg.get("command_cost") if self.gameplay else None
+        g = self.game
+        if not cost or g.over:
+            return []
+        g.steps += cost
+        events = [E("slow", f"🐢 笨笨反應很慢，聽這句話花掉 {cost} 步。", cost=cost)]
+        if g.step_limit and g.steps >= g.step_limit:
+            events += g.fail("time_up", g.cfg.get("fail_text", "⏱️ 步數用完了，地板還沒掃完……"))
+        return self._absorb(events)
 
     def stop(self, command="停", source="button"):
         with self.lock:
@@ -273,37 +291,57 @@ class Session:
         return events + self.apply(label, res, kind="local")
 
     # ---- 2) 思考（在背景執行緒呼叫）----
-    def think(self, command, feedback=None, refuse=False):
+    def think(self, command, feedback=None, refuse=False, on_say=None):
+        """on_say：串流時 say 一出來就先呼叫（遊戲視窗用來「先講話再動」）。"""
         events = feedback["events"] if feedback else None
-        mood = self.mood if self.gameplay else None
-        return self.agent.think(self.game, command, feedback_events=events, lock=self.lock, mood=mood,
-                                refuse=refuse and feedback is None)
+        # 語氣只在「玩家剛說的那一句」有用（回饋回合不帶）；正經模式、評估（gameplay=False）不帶
+        fresh = self.gameplay and feedback is None and command == self.last_command
+        tone = self.last_tone if fresh else None
+        temper = self.last_temper if (fresh and self.last_temper != COMPLY) else None
+        how = self.last_contrary[1] if (temper == CONTRARY and self.last_contrary) else ""
+        res = self.agent.think(self.game, command, feedback_events=events, lock=self.lock, tone=tone,
+                               refuse=refuse and feedback is None, on_say=on_say, temper=temper, temper_how=how)
+        if temper:
+            res["temper"] = temper
+            if temper == CONTRARY and self.last_contrary:
+                res["contrary_plan"] = self.last_contrary
+        return res
 
     # ---- 3) 套用計畫 ----
     def apply(self, command, result, kind="command", depth=0):
         with self.lock:
             if self.game.over:
                 return []
+            temper = (result.get("temper") if (kind == "command" and not result.get("refused")
+                                               and not result.get("dazed")) else None)
+            if temper == IGNORE:
+                return self._sulk(command, result)
             if self.current:
                 self._finish(replaced=True)
             if result.get("emotion"):
                 self.emotion = result["emotion"]
             if result.get("say") and kind not in ("local", "home"):      # 程式自動回的話不算「金句」
+                insulted = kind == "command" and bool(self.last_tone and "罵人" in self.last_tone.tags)
                 self.quotes.append({"say": result["say"], "emotion": result.get("emotion"), "command": command,
-                                    "refused": bool(result.get("refused")), "kind": kind})
+                                    "refused": bool(result.get("refused")), "insulted": insulted, "kind": kind})
             extra, flags = [], []
             if kind == "command" and not result.get("refused"):
                 fixed = drive_fix(command, result.get("actions", []))
                 if fixed != result.get("actions"):
                     result = dict(result, actions=fixed)
             llm_actions = result.get("actions", [])
-            if (self.gameplay and kind in ("command", "feedback")
+            if temper == CONTRARY:                    # v10.1 唱反調：程式把主人要的動作反過來做
+                acts, how = result.get("contrary_plan") or contrary_actions(llm_actions, self.temper_rng)
+                result = dict(result, actions=acts, llm_actions=llm_actions, contrary=how)
+                extra.append(E("contrary", TEMPER_EVENT[CONTRARY].format(how=how), how=how))
+                flags.append(TEMPER_FLAG[CONTRARY])
+            elif (self.gameplay and kind in ("command", "feedback")
                     and not result.get("refused") and not result.get("dazed")):
                 acts, ev = limit_plan(llm_actions, self.game.cfg.get("max_plan"))      # 記性差
                 if ev:
                     extra.append(ev)
                     flags.append("🧠 忘了後面")
-                acts, ev = maybe_quirk(acts, self.game.cfg, self.rng, self.mood, self.mode)  # 恍神
+                acts, ev = maybe_quirk(acts, self.game.cfg, self.rng, None, self.mode)  # 恍神
                 if ev:
                     extra.append(ev)
                     flags.append("🙃 " + ev["name"])
@@ -340,6 +378,27 @@ class Session:
                 self._finish()
             return out
 
+    def _sulk(self, command, result):
+        """v10.1「假裝沒聽到」：不換計畫（原本在做的事繼續做），只講一句嘔氣的話。在 lock 裡呼叫。"""
+        if result.get("emotion"):
+            self.emotion = result["emotion"]
+        say = result.get("say") or "哼。"
+        self.quotes.append({"say": say, "emotion": result.get("emotion"), "command": command, "refused": True,
+                            "insulted": bool(self.last_tone and "罵人" in self.last_tone.tags), "kind": "command"})
+        ev = E("sulk", TEMPER_EVENT[IGNORE])
+        entry = self._new_entry(command, "command", say, [], [TEMPER_FLAG[IGNORE]],
+                                voice=self.last_source == "voice")
+        entry.update(plan="（假裝沒聽到）", done=True, result=[{"type": ev["type"], "msg": ev["msg"]}])
+        cur, self.current = self.current, None      # 事件不算在上一句指令頭上，上一句也不算被打斷
+        out = self._absorb([ev])
+        self.current = cur
+        self._log({"kind": "sulk", "depth": 0, "command": command, "raw_outputs": result.get("raws", []),
+                   "format_ok": result.get("format_ok"), "parse_ok": result.get("ok"), "say": say,
+                   "llm_actions": result.get("actions", []), "actions": [], "emotion": result.get("emotion"),
+                   "latency_s": round(result.get("latency", 0.0), 3), "temper": IGNORE, "events": ["sulk"]})
+        self.agent.memory.remember_turn(f"{command}（你鬧脾氣假裝沒聽到）", [], [ev])
+        return out
+
     # ---- 4) 每個 tick 執行一步 ----
     def tick(self):
         with self.lock:
@@ -357,17 +416,12 @@ class Session:
             fb, self.pending_feedback = self.pending_feedback, None
             return fb
 
-    # ---- 玩法系統：處理事件 → 心情／血壓／分數／失敗判定／結算 ----
-    def _absorb(self, events, from_events=True):
+    # ---- 玩法系統：處理事件 → 分數／結算（失敗判定在 Game：爆炸、步數用完）----
+    def _absorb(self, events):
         derived = []
         if self.gameplay and events:
             self.event_counts.update(e["type"] for e in events)
-            if from_events:
-                derived += self.mood.apply_events(events)
-                self.bp.apply_events(events)
-                derived += self.score.on_events(events)
-            if self.bp.maxed and not self.game.over:
-                derived += self.game.fail("owner_faint", "🤯 主人血壓飆到 200，氣到昏倒了……這關失敗。")
+            derived += self.score.on_events(events)
             self.event_counts.update(e["type"] for e in derived)
         out = list(events) + derived
         if self.current is not None:
@@ -383,16 +437,16 @@ class Session:
         if not self.gameplay:
             self.result = {"cleared": g.cleared, "failed": g.failed, "n_commands": self.n_commands}
             return []
-        res = self.score.finalize(g, self.n_commands, self.bp, self.mood)
+        res = self.score.finalize(g, self.n_commands, damaged=self.event_counts["damaged"])
         res["quote"] = pick_quote(self.quotes)
-        stats = {"events": self.event_counts, "tones": self.tone_counts, "result": res, "mood": self.mood,
-                 "bp": self.bp, "level_id": g.level_id, "total_dirt": g.total_dirt}
+        stats = {"events": self.event_counts, "tones": self.tone_counts, "result": res, "level_id": g.level_id,
+                 "total_dirt": g.total_dirt}
         totals = self.progress.totals + Counter(self.event_counts)
         new = check_achievements(stats, totals, self.progress.unlocked_achievements)
         self.progress.record(res, self.event_counts, new)
         self.result, self.new_achievements = res, new
         self._log({"kind": "level_end", "stars": res["stars"], "score": res["score"], "failed": g.failed,
-                   "achievements": [a["id"] for a in new], "best_combo": res["best_combo"]})
+                   "achievements": [a["id"] for a in new], "steps": g.steps, "damaged": res["damaged"]})
         title = "過關" if g.cleared else "失敗"
         events = [E("level_result", f"🏁 {title}！{stars_text(res['stars'])}  {res['score']} 分", result=res)]
         events += [E("achievement", f"🏅 解鎖成就「{a['icon']} {a['name']}」：{a['desc']}", id=a["id"]) for a in new]
@@ -414,6 +468,7 @@ class Session:
             "forbidden_violation": "entered_forbidden" in types,
             "quirk": r.get("quirk"), "forgot": r.get("forgot", False), "llm_actions": r.get("llm_actions"),
             "flavor": r.get("flavor"), "temperature": r.get("temperature"), "format": r.get("format"),
+            "temper": r.get("temper"), "contrary": r.get("contrary"),
         })
         entry = cur.get("entry")
         if entry is not None:
@@ -433,6 +488,5 @@ class Session:
                 "mode": self.agent.mode, "model": llm.model_name(), "gameplay": self.gameplay,
                 "n_commands": self.n_commands, "level_cleared": g.cleared, "level_failed": g.failed,
                 "dirt_left": len(g.dirt), "forbidden_rooms": sorted(g.forbidden), "violations_total": g.violations,
-                "mood": round(self.mood.value, 1), "bp_mmhg": self.bp.mmhg, "battery": round(g.battery_pct, 1),
-                "score": self.score.score}
+                "steps": g.steps, "damage": g.damage, "score": self.score.score}
         self.logger.write({**base, **rec})

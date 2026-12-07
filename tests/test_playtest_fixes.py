@@ -1,10 +1,10 @@
 """實測遊玩 Bug 修復回歸測試（對應 bug.md）。"""
 from pathlib import Path
 
+import pytest
+
 from bendan.agent.parsing import _S2T_DST, _S2T_SRC, parse_reply, to_traditional
 from bendan.agent.prompts import ACTION_SPEC
-from bendan.gameplay.mood import Mood
-from bendan.gameplay.pressure import BloodPressure
 from bendan.gameplay.scoring import Scoreboard
 from bendan.render.hud import result_html
 from bendan.session import NullLogger, Session
@@ -49,6 +49,7 @@ def test_action_spec_clarifies_units_language_and_rules():
 
 def test_exploded_event_incurs_penalty():
     sb = Scoreboard()
+    sb.on_events([E("cleaned", "吸")] * 3)        # v10 分數最低 0：先有 300 分，扣分才看得出來
     sb.on_events([E("collision", "撞牆"), E("damaged", "受損"), E("exploded", "爆炸")])
     assert sb.breakdown["出包"] < 0
     assert sb.breakdown["出包"] == -30 - 60 - 100
@@ -57,7 +58,7 @@ def test_exploded_event_incurs_penalty():
 def test_result_html_hides_zero_breakdown_rows():
     s = Session(level_id=3, logger=NullLogger(), seed=1)
     s.game.fail("exploded", "爆炸")
-    s.result = s.score.finalize(s.game, 6, BloodPressure(), Mood())
+    s.result = s.score.finalize(s.game, 6)                        # v10 拿掉了血壓、心情：結算只看關卡和指令數
     s.result["breakdown"]["出包"] = 0
     s.result["breakdown"]["清掃"] = 100
     out = result_html(s)
@@ -110,19 +111,19 @@ def test_widget_mode_ui_and_cross_level_reset():
     assert "pointer-events:none" in widget_mode.GAME_CSS
 
     # Bug 2: 換關與返回主畫面會關閉成就／說明面板
+    # （v10 沒有 📋 開關按鈕 btn_info 了：成就／說明在 ⚙️ 選單，由 _on_info 開關）
+    pytest.importorskip("ipywidgets")
     ui = widget_mode.WidgetGame(level=1, mode="silly", tick=0.5, seed=1, tts=False)
     try:
-        ui.btn_info.value = True
+        ui._on_info()
         assert ui.extra.value != ""
         assert ui.extra.layout.display == "block"
         ui._on_back(None)
-        assert ui.btn_info.value is False
         assert ui.extra.value == ""
         assert ui.extra.layout.display == "none"
 
-        ui.btn_info.value = True
+        ui._on_info()
         ui._after_level_change()
-        assert ui.btn_info.value is False
         assert ui.extra.value == ""
         assert ui.extra.layout.display == "none"
     finally:
@@ -132,17 +133,13 @@ def test_widget_mode_ui_and_cross_level_reset():
 # ---------- 5. PR #10 風格版面、隱藏介面恢復、全螢幕 fallback 與迷因高度 ----------
 
 def test_pr10_dropdown_menu_and_non_shrinking_back_button():
-    ui = widget_mode.WidgetGame(level=1, mode="silly", tick=0.5, seed=1, tts=False)
-    try:
-        head = ui._head_html()
-        assert "class='bd-menu'" in head and "data-act='menu'" in head
-        assert "class='bd-menulist'" in head and "class='bd-mi" in head
-        assert "flex-shrink:0!important" in widget_mode.GAME_CSS
-        assert ".bd-menu-open .bd-menulist{display:block}" in widget_mode.GAME_CSS
-        # 成就／說明放在 controls 與 main 中間，點了立刻可見
-        assert ui.game_screen.children[2] is ui.extra
-    finally:
-        ui.quit()
+    # v10：⚙️ 選單不在標題列裡，是右上角獨立的 menu_html()；成就／說明是疊在畫面正中間的面板（不再看 children 順序）
+    head = widget_mode.menu_html()
+    assert "class='bd-menu'" in head and "data-act='menu'" in head
+    assert "class='bd-menulist'" in head and "class='bd-mi" in head
+    assert "data-act='rec-lock'" in head and "data-act='night'" in head and "data-act='hideui'" in head
+    assert "flex-shrink:0!important" in widget_mode.GAME_CSS
+    assert ".bd-menu-open .bd-menulist{display:block}" in widget_mode.GAME_CSS
 
 
 def test_hideui_focus_recovery_and_showui_escape_hatch():
@@ -155,6 +152,7 @@ def test_hideui_focus_recovery_and_showui_escape_hatch():
 
 
 def test_fullscreen_css_fallback_and_meme_height():
-    assert "root.classList.add('bd-fs')" in widget_mode.GAME_JS
+    # v10 拿掉了 bd-fs 的 CSS 滿版版面（遊戲本來就開在獨立的全畫面視窗），全螢幕只用瀏覽器的 Fullscreen API
+    assert "root.requestFullscreen" in widget_mode.GAME_JS
     assert "if (root.classList.contains('bd-menu-open')) { menu(false); return; }" in widget_mode.GAME_JS
     assert "memeSpr.position.y = 0.78;" in SCENE3D_JS

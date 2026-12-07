@@ -5,6 +5,25 @@ from bendan.world.constants import BATTERY_COST
 from bendan.world.mapgen import daily_level, random_level
 
 
+def battery_game(level_id, battery=100, **kw):
+    """v10 遊戲拿掉電量；引擎還留著（關卡寫 battery 才會開），這些測試直接打開它。"""
+    g = Game(level_id, **kw)
+    g.has_battery, g.battery_max, g.battery = True, float(battery), float(battery)
+    return g
+
+
+def test_no_battery_by_default():
+    """v10：關卡沒有電量 → 不耗電、不會沒電、回充電座不會「充飽電」（但還是會修）。"""
+    for lid in CAMPAIGN + ["daily"]:
+        assert not Game(lid).has_battery
+    g = Game(1)
+    g.damage = 1
+    g.set_plan([{"op": "forward", "n": 3}, {"op": "suck"}, {"op": "return_home"}])
+    types = [e["type"] for e in run_to_end(g)]
+    assert g.battery_pct == 100 and "charged" not in types and "low_battery" not in types
+    assert g.pos == g.home and "dock_repair" in types and g.damage == 0
+
+
 @pytest.mark.parametrize("level_id", list(LEVELS) + ["daily"])
 def test_levels_are_solvable(level_id):
     assert check_level(level_id) == []
@@ -72,7 +91,7 @@ def test_puddle_makes_robot_slip():
 
 
 def test_suck_water_costs_battery():
-    g = Game(5)
+    g = battery_game(5)
     g.pos, g.facing = (3, 2), 0     # 站在水漬上（面北，前方是牆）
     g.set_plan([{"op": "suck"}])
     events = run_to_end(g)
@@ -81,7 +100,7 @@ def test_suck_water_costs_battery():
 
 
 def test_battery_runs_out_and_fails():
-    g = Game(0)
+    g = battery_game(0)
     g.battery = 1.5
     g.set_plan([{"op": "forward", "n": 1}, {"op": "suck"}])
     events = run_to_end(g)
@@ -91,7 +110,7 @@ def test_battery_runs_out_and_fails():
 
 
 def test_low_battery_warning_once():
-    g = Game(0)
+    g = battery_game(0)
     g.battery = g.battery_max * 0.26
     g.set_plan([{"op": "turn_left"}] * 8)
     types = [e["type"] for e in run_to_end(g)]
@@ -99,7 +118,7 @@ def test_low_battery_warning_once():
 
 
 def test_return_home_charges():
-    g = Game(1)
+    g = battery_game(1)
     g.battery = 50
     g.set_plan([{"op": "return_home"}])
     types = [e["type"] for e in run_to_end(g)]
@@ -135,7 +154,7 @@ def test_over_game_ignores_steps():
 
 def test_low_battery_warns_when_only_enough_to_get_home():
     """電池小的關卡：還沒到 25%，但電量只夠走回充電座時就要先警告（用 v6 放大後的地圖）。"""
-    g = Game(5, scale=2)                 # 電池 60
+    g = battery_game(5, battery=60, scale=2)
     far = max((p for p in g.floor_tiles() if g.find_path(p, g.home)), key=lambda p: len(g.find_path(p, g.home)))
     g.pos, g.facing = far, 3             # 離充電座最遠的角落
     d = g.home_distance()
@@ -143,3 +162,32 @@ def test_low_battery_warns_when_only_enough_to_get_home():
     g.set_plan([{"op": "turn_left"}])
     types = [e["type"] for e in run_to_end(g)]
     assert "low_battery" in types and g.low_battery and g.battery_pct > 25
+
+def test_return_home_turns_vacuum_off():
+    """v10（組員回報 #2）：開著吸塵說「回充」，回家路上不會順便吸、刷分。"""
+    g = Game(1)
+    g.set_plan([{"op": "vacuum_on"}, {"op": "return_home"}])
+    events = run_to_end(g)
+    assert not g.vacuum and any(e["type"] == "vacuum" and e.get("on") is False for e in events)
+    assert g.pos == g.home and not any(e["type"] == "cleaned" for e in events)
+
+
+def test_random_free_tile_is_reachable():
+    """v10（組員回報 #9）：隨機挑的格子（灑果汁、貓被吸跑……）一定走得到。"""
+    import random as _r
+    g = Game(1)
+    pocket = (g.w - 2, g.h - 2)                 # 用牆圍出一個走不到的角落
+    for n in ((pocket[0] - 1, pocket[1]), (pocket[0], pocket[1] - 1)):
+        g.walls.add(n)
+    g.objects.pop(pocket, None)
+    g.dirt.discard(pocket)
+    rng = _r.Random(0)
+    picks = {g.random_free_tile(rng) for _ in range(400)}
+    assert pocket not in picks and None not in picks
+    assert all(p in g.reachable_tiles() for p in picks)
+
+
+@pytest.mark.parametrize("lid", CAMPAIGN + ["daily"])
+def test_every_floor_tile_is_connected(lid):
+    g = Game(lid)
+    assert set(g.floor_tiles()) == g.reachable_tiles()

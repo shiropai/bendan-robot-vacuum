@@ -158,9 +158,10 @@ def describe_world(game, hints=False, vision=None):
         lines.append("灰塵已經全部清乾淨了！")
     if game.home:
         lines.append(f"充電座在：{rel(game, game.home)}")
-    pct = game.battery_pct
-    warn = "（快沒電了！要先 return_home 充電）" if (pct < 25 or game.low_battery) else ""
-    lines.append(f"電量：{pct:.0f}%{warn}")
+    if game.has_battery:          # v10：遊戲預設沒有電量，只有關卡設定 battery 才會講
+        pct = game.battery_pct
+        warn = "（快沒電了！要先 return_home 充電）" if (pct < 25 or game.low_battery) else ""
+        lines.append(f"電量：{pct:.0f}%{warn}")
     if game.need_home:
         lines.append("本關要求：灰塵清完後要回到充電座。")
     if hints:

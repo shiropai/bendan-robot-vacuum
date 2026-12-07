@@ -1,9 +1,9 @@
-"""遊戲世界：地圖、機器人、障礙物、電量、動作佇列執行器與事件系統。完全不依賴 LLM。
+"""遊戲世界：地圖、機器人、障礙物、（可選的）電量、動作佇列執行器與事件系統。完全不依賴 LLM。
 
 - `set_plan(actions)`：把驗證過的動作展開成「微步驟」放進佇列（新指令會**取代**還沒做完的舊計畫）。
 - `step()`：執行一個微步驟（走一格／轉一次／吸一次），回傳這一步發生的**事件**。
 - `return_home` 用 BFS 找路，會盡量避開禁區與危險物。
-- 進階關卡：`step_limit`（步數上限 = 時間限制）、`dark`（停電：只看得到笨笨附近、走過的地方才會亮）。
+- `step_limit`（步數上限 = 時間限制；v10 每關都有，沒寫的由 `budget.py` 估）、進階關卡：`dark`（停電：只看得到笨笨附近、走過的地方才會亮）。
 - v6 連續移動：`drive`＝一直往前開，直到「停」、撞到東西或被事件打斷（佇列裡的 ("drive",) 不會被消耗）；
   `vacuum_on/off`＝吸塵模式，開著的時候走過的格子會順便吸（每格多耗一點電，吸到襪子、水漬一樣出事）。
 - v8 受損：撞到牆／家具／寵物、吸到不該吸的（襪子、水、樂高、電線、便便）、掉進地洞 → `damage` +1；
@@ -71,12 +71,14 @@ class Game:
         self.vacuum = False           # 吸塵模式（v6）：開著的時候走過的格子會順便吸
         self.violations = 0
         self.steps = 0
-        self.battery_max = float(cfg.get("battery", 100))
+        # v10：遊戲拿掉電量 → 關卡沒寫 battery 就不耗電、不會沒電（充電座還是終點＋修理站）
+        self.has_battery = cfg.get("battery") is not None
+        self.battery_max = float(cfg.get("battery") or 100)
         self.battery = self.battery_max
         self._low_warned = False
         self.cleared = False
         self.failed = None            # 失敗原因（字串）；None = 還沒失敗
-        self.step_limit = cfg.get("step_limit")      # 走超過這麼多步 = 時間到
+        self.step_limit = cfg.get("step_limit")      # 走超過這麼多步 = 時間到（v10：沒寫的關卡在 reveal 之後自動估）
         self.dark = cfg.get("dark")                  # 停電關：燈光半徑（格）；None = 全亮
         self.seen = set()                            # 停電關：看過的格子（畫面只顯示這些）
         self.fragile = cfg.get("fragile", True)      # v8：會不會受損（評估場景關掉）
@@ -85,6 +87,9 @@ class Game:
         self.rider = None                            # v8：背上載著的貓 {"left": 還要載幾步}
         self.fx, self.fx_n = [], 0                   # v8：畫面特效（[編號, 種類, x, y, 朝向, 附加]）
         self.reveal()
+        if self.step_limit is None:                  # v10：每一關都有步數上限（見 budget.py）
+            from .budget import auto_step_limit
+            self.step_limit = auto_step_limit(self)
 
     # ---------- 狀態 ----------
     @property
@@ -161,11 +166,24 @@ class Game:
     def floor_tiles(self):
         return [(x, y) for y in range(self.h) for x in range(self.w) if (x, y) not in self.walls]
 
+    def reachable_tiles(self):
+        """v10：從笨笨現在的位置走得到的地板（只算牆和家具；貓狗會走開，不算擋路）。"""
+        seen, q = {self.pos}, deque([self.pos])
+        while q:
+            x, y = q.popleft()
+            for dx, dy in DIRS:
+                n = (x + dx, y + dy)
+                if n not in seen and self.in_bounds(n) and n not in self.walls:
+                    seen.add(n)
+                    q.append(n)
+        return seen
+
     def random_free_tile(self, rng=None, min_dist=0, avoid_forbidden=True, exclude=()):
-        """隨機挑一格「空地」（沒有物件、灰塵、機器人、充電座）。找不到回傳 None。"""
+        """隨機挑一格「空地」（沒有物件、灰塵、機器人、充電座），而且笨笨走得到（v10）。找不到回傳 None。"""
         rng = rng or self.rng
+        reach = self.reachable_tiles()
         cands = [p for p in self.floor_tiles()
-                 if p not in self.objects and p not in self.dirt and p not in (self.pos, self.home)
+                 if p in reach and p not in self.objects and p not in self.dirt and p not in (self.pos, self.home)
                  and p not in exclude and not (avoid_forbidden and self.in_forbidden(p))
                  and abs(p[0] - self.pos[0]) + abs(p[1] - self.pos[1]) >= min_dist]
         return rng.choice(cands) if cands else None
@@ -223,11 +241,11 @@ class Game:
             events += self._move()
         elif kind == "turn":
             self.facing = (self.facing + arg[0]) % 4
-            self.battery -= BATTERY_COST["turn"]
+            self._drain(BATTERY_COST["turn"])
         elif kind == "move":
             events += self._move()
         elif kind == "suck":
-            self.battery -= BATTERY_COST["suck"]
+            self._drain(BATTERY_COST["suck"])
             events += self._suck()
         elif kind == "home":
             events += self._plan_home()
@@ -255,7 +273,7 @@ class Game:
             if self.rider:
                 events += self._rider_off("被撞得嚇一跳")
             return events + self._hurt(f"撞到{what}")
-        self.battery -= BATTERY_COST["move"] + (BATTERY_COST["vacuum"] if self.vacuum else 0.0)
+        self._drain(BATTERY_COST["move"] + (BATTERY_COST["vacuum"] if self.vacuum else 0.0))
         prev, self.pos = self.pos, nxt
         here = self.objects.get(nxt)
         if self.vacuum and here in SUCK_BAD | {"roach"}:
@@ -420,8 +438,12 @@ class Game:
             events.append(E("rescued", "主人把笨笨從洞裡撈出來，放回" + ("充電座。" if self.home else "起點。")))
         return events
 
+    def _drain(self, amount):
+        if self.has_battery:
+            self.battery -= amount
+
     def _charge(self):
-        if self.battery < self.battery_max - 0.5:
+        if self.has_battery and self.battery < self.battery_max - 0.5:
             self.battery = self.battery_max
             self._low_warned = False
             return [E("charged", "🔋 充飽電了！")]
@@ -443,6 +465,8 @@ class Game:
         return len(path) - 1 if path else None
 
     def _battery_check(self):
+        if not self.has_battery:
+            return []
         if self.battery <= 0:
             self.battery = 0.0
             return [E("out_of_battery", "🪫 電量歸零……笨笨倒在地上不動了。")] + \
@@ -482,8 +506,9 @@ class Game:
         if here == "puddle":
             del self.objects[p]
             self.queue.clear()
-            self.battery -= 10
-            return [E("suck_water", "吸到水了，滋滋短路！電量 −10，動作中斷。")] + self._hurt("吸到水")
+            self._drain(10)
+            cost = "電量 −10，" if self.has_battery else ""
+            return [E("suck_water", f"吸到水了，滋滋短路！{cost}動作中斷。")] + self._hurt("吸到水")
         if here in ("lego", "cable", "poop"):
             del self.objects[p]
             self.queue.clear()
@@ -519,8 +544,13 @@ class Game:
         path = self.find_path(self.pos, self.home)
         if path is None:
             return [E("no_path", "找不到回充電座的路……")]
+        events = []
+        if self.vacuum:
+            # v10：回充時關吸塵（真的掃地機也是）。以前開著吸塵說「回充」，自動導航會一路順便吸、刷分
+            self.vacuum = False
+            events.append(E("vacuum", "回充電座時自動關閉吸塵。", on=False))
         if len(path) == 1:
-            return [E("docked", "已經在充電座上了。")] + self._charge() + self._dock_repair()
+            return events + [E("docked", "已經在充電座上了。")] + self._charge() + self._dock_repair()
         micro, f = [], self.facing
         for a, b in zip(path, path[1:]):
             d = DIRS.index((b[0] - a[0], b[1] - a[1]))
@@ -528,7 +558,7 @@ class Game:
             micro.append(("move",))
             f = d
         self.queue.extendleft(reversed(micro))
-        return [E("navigating", f"自動導航回充電座（{fmt_len(len(path) - 1)}）。")]
+        return events + [E("navigating", f"自動導航回充電座（{fmt_len(len(path) - 1)}）。")]
 
     def find_path(self, start, goal, careful=True):
         """BFS：先試著避開禁區與危險物，找不到再放寬。"""

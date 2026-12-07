@@ -8,6 +8,7 @@
     llm.connect()                 # 建立 client、查詢可用模型
     llm.set_model("qwen2.5:3b")   # 換模型
     with llm.using_model("llama3.1:8b"): ...   # 暫時換模型（評估用）
+    with llm.thread_model("qwen3-14b"): ...    # 只有「這個執行緒」換模型（🧪 測試模式：三個模型同時跑）
 """
 import os
 import re
@@ -19,7 +20,18 @@ from .. import config
 from .fake import FakeLLM
 
 
+_LOCAL = threading.local()       # v10：每個執行緒自己的模型（測試模式三個模型同時跑，不能共用 STATE.model）
+
+
 class LLMState:
+    @property
+    def last_format(self):
+        return getattr(_LOCAL, "last_format", None)
+
+    @last_format.setter
+    def last_format(self, value):
+        _LOCAL.last_format = value
+
     def __init__(self):
         self.client = None
         self.model = config.DEFAULT_MODEL
@@ -30,10 +42,12 @@ class LLMState:
         # structured=False 是對照組（純 Prompt）。伺服器不支援的等級會記在 bad_formats，之後直接跳過。
         self.structured = True
         self.bad_formats = set()
-        self.last_format = None         # 上一次呼叫實際用的格式："json_schema"／"json_schema_lite"／"json_object"／"plain"
+        # 上一次呼叫實際用的格式（每個執行緒各自記）："json_schema"／"json_schema_lite"／"json_object"／"plain"
         self.seed_supported = True       # 送 seed 讓抽樣可重現（vLLM、OpenAI、Ollama 都吃）
+        self.stream_supported = True     # v10 串流（先講話再動）；伺服器不吃就記下來，之後都用一般呼叫
         self.available_models = []
         self.fake = FakeLLM()
+        self.fakes = {}                 # 測試模式離線時：每個模型名字一個 FakeLLM（種子不同，三條長條才不會一樣）
         self.connected = False
         self.lock = threading.Lock()
 
@@ -156,34 +170,68 @@ def using_model(name):
         STATE.model = old
 
 
+@contextmanager
+def thread_model(name, think_time="default"):
+    """只有目前這個執行緒改用 name（其他執行緒、遊戲本身不受影響）。離線時每個名字用自己的 FakeLLM。"""
+    _ensure()
+    old = getattr(_LOCAL, "model", None)
+    _LOCAL.model = name
+    if STATE.use_fake:
+        with STATE.lock:
+            if name not in STATE.fakes:
+                k = sum(map(ord, name))
+                STATE.fakes[name] = FakeLLM(seed=k, noise=0.04 + (k % 5) * 0.03)
+            if think_time != "default":
+                STATE.fakes[name].think_time = think_time
+    try:
+        yield
+    finally:
+        _LOCAL.model = old
+
+
+def current_model():
+    return getattr(_LOCAL, "model", None) or STATE.model
+
+
 def model_name():
-    return "FakeLLM(離線)" if STATE.use_fake else STATE.model
+    m = getattr(_LOCAL, "model", None)
+    if STATE.use_fake:
+        return f"FakeLLM(離線，{m})" if m else "FakeLLM(離線)"
+    return m or STATE.model
 
 
 FORMATS = ("json_schema", "json_schema_lite", "json_object", "plain")   # 由嚴到鬆；不支援就往下一個退
 
 
-def chat(messages, temperature=0.5, max_tokens=300, seed=None, schema=None):
+def chat(messages, temperature=0.5, max_tokens=300, seed=None, schema=None, on_text=None):
     """送出 messages，回傳模型的文字回覆。
 
     seed：固定抽樣（同樣的 messages＋seed → 同樣的回覆），評估用。
     schema：回覆的 JSON Schema。給了就用結構化輸出（伺服器保證格式正確）；伺服器不支援時自動退回，
     實際用的格式記在 STATE.last_format（評估、log 用，避免不同格式的結果混在一起比較）。
+    on_text（v10）：給了就用串流，每收到一段就呼叫 on_text(目前為止的全文)。回傳值不變（還是整段文字）。
+    遊戲用它「先講話再動」：say 一出來就先顯示，動作晚一點才到。伺服器不支援串流時自動改回一般呼叫。
     """
     _ensure()
+    model = current_model()
     if STATE.use_fake:
         STATE.last_format = "fake"
-        return STATE.fake.chat(messages, temperature)
-    if is_qwen3(STATE.model) and messages and messages[-1].get("role") == "user":
+        fake = STATE.fakes.get(model, STATE.fake) if getattr(_LOCAL, "model", None) else STATE.fake
+        return fake.chat(messages, temperature, on_text=on_text)
+    if is_qwen3(model) and messages and messages[-1].get("role") == "user":
         # Qwen3 預設會先輸出一大段 <think> 思考過程（又慢又會被 max_tokens 截斷）。實測課程伺服器：
         # chat_template_kwargs 會被代理丟掉，只有在訊息最後加 /no_think 有效（會留一個空的 <think></think>，下面剝掉）。
         messages = messages[:-1] + [dict(messages[-1], content=messages[-1]["content"] + " /no_think")]
-    kwargs = dict(model=STATE.model, messages=messages, temperature=temperature, max_tokens=max_tokens, stream=False)
+    kwargs = dict(model=model, messages=messages, temperature=temperature, max_tokens=max_tokens, stream=False)
     if seed is not None and STATE.seed_supported:
         kwargs["seed"] = int(seed)
     for fmt in _formats(schema):
+        extra = _response_format(fmt, schema)
         try:
-            resp = _create(**kwargs, **_response_format(fmt, schema))
+            if on_text is not None and STATE.stream_supported:
+                text = _stream(kwargs, extra, on_text)
+            else:
+                text = _create(**kwargs, **extra).choices[0].message.content
         except Exception as exc:   # noqa: BLE001
             if fmt == "plain" or getattr(exc, "status_code", None) not in (400, 422):
                 raise
@@ -191,8 +239,34 @@ def chat(messages, temperature=0.5, max_tokens=300, seed=None, schema=None):
             print(f"⚠️ 伺服器不支援 {fmt}，改用下一種格式。（{str(exc)[:80]}）")
             continue
         STATE.last_format = fmt
-        return _clean(resp.choices[0].message.content)
+        return _clean(text)
     raise RuntimeError("沒有可用的輸出格式")      # 走不到這裡：plain 一定會試
+
+
+def _stream(kwargs, extra, on_text):
+    """串流呼叫：一段一段收，每段都把「目前為止的全文」交給 on_text，最後回傳全文。
+
+    還沒收到任何字就出錯 → 用一般呼叫再送一次：一般呼叫成功，代表是串流的問題（記下來，之後都不串流）；
+    一般呼叫也失敗，就照常丟出錯誤（格式不支援的 400 由 chat 往下一種格式退）。
+    """
+    parts = []
+    try:
+        for chunk in _create(**dict(kwargs, stream=True), **extra):
+            piece = chunk.choices[0].delta.content if chunk.choices else None
+            if piece:
+                parts.append(piece)
+                try:
+                    on_text("".join(parts))
+                except Exception:   # noqa: BLE001 — 畫面那邊出錯不能害模型的回覆不見
+                    pass
+    except Exception:   # noqa: BLE001
+        if parts:
+            raise
+        text = _create(**kwargs, **extra).choices[0].message.content
+        STATE.stream_supported = False
+        print("⚠️ 伺服器不支援串流，改用一般呼叫（笨笨會想完才講話）。")
+        return text
+    return "".join(parts)
 
 
 def _formats(schema):

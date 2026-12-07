@@ -24,10 +24,15 @@ def _pd():
     return pd
 
 
+SPECIAL_TOKENS = {"V+": {"op": "vacuum_on"}, "V-": {"op": "vacuum_off"}, "D": {"op": "drive"}}
+
+
 def short_to_actions(s):
     acts = []
     for tok in s.split():
-        if tok[0] == "F":
+        if tok in SPECIAL_TOKENS:
+            acts.append(dict(SPECIAL_TOKENS[tok]))
+        elif tok[0] == "F":
             acts.append({"op": "forward", "n": int(tok[1:])})
         else:
             acts += [{"op": TOKEN_OP[c]} for c in tok]

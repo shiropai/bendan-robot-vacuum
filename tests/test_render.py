@@ -59,9 +59,11 @@ def test_widget_game_window_smoke(progress):
             time.sleep(0.01)
         assert ui.session.history[-1]["cmd"] == "請往前走三格然後吸"
         ui._render(force=True)
-        assert "請往前走三格然後吸" in ui.history.value and "<svg" not in ui.board.value     # v8：只有 3D
+        assert "請往前走三格然後吸" in ui.side.value and "<svg" not in ui.board.value     # v8：只有 3D；v10：紀錄在 📜 面板
         st = json.loads(ui.board.value.split("class='bd-state'>")[1].split("</script>")[0])
-        assert (st["robot"]["x"], st["robot"]["y"]) == ui.session.game.pos and "furniture" in st
+        assert (st["robot"]["x"], st["robot"]["y"]) == ui.session.game.pos and "furniture" not in st
+        static = json.loads(ui.board_static.value.split("class='bd-static'>")[1].split("</script>")[0])
+        assert "furniture" in static and static["skey"] == st["skey"]           # v10：地圖另外送、一關一次
         assert "bd-assets" in ui.assets3d.value and not hasattr(ui, "btn_view")
         bot = json.loads(ui.botw.value.split("'bd-botjs'>")[1].split("</script>")[0])
         assert (bot["x"], bot["y"]) == ui.session.game.pos and bot["tts"] and bot["sayN"] >= 2
@@ -80,8 +82,31 @@ def test_scene_state_for_3d():
     assert all(g.visible((x, y)) for x, y in st["dirt"]) and len(st["dirt"]) < len(g.dirt)
     assert any(t[3] == 0 for t in st["tiles"]) and "aids" not in st
     html = scene_html(Game(0))
-    data = html.split("class='bd-state'>")[1].split("</script>")[0]
+    data = html.split("class='bd-static'>")[1].split("</script>")[0]
     assert json.loads(data)["w"] == Game(0).w
+    assert "bd-static" not in scene_html(Game(0), static=False)
+
+
+def test_static_scene_is_sent_once_per_map(progress):
+    """v10 只傳變動的狀態：笨笨走動時只有小的動態 JSON 在變；停電關看到新格子才重送地圖。"""
+    pytest.importorskip("ipywidgets")
+    from bendan.render.scene import static_key
+    from bendan.ui.widget_mode import WidgetGame
+    ui = WidgetGame(1, "serious", tick=0.01, progress=progress, seed=0)
+    try:
+        ui._render(force=True)
+        first, dyn = ui.board_static.value, ui.board.value
+        assert len(dyn) < len(first) / 4
+        with ui.session.lock:
+            ui.session.game.pos = ui.session.game.front()
+        ui._render(force=True)
+        assert ui.board_static.value == first and ui.board.value != dyn
+    finally:
+        ui.quit()
+    g = Game(9)                                    # 停電關
+    k = static_key(g)
+    g.seen.add((0, 0))
+    assert static_key(g) != k
 
 
 def test_view_command_explains_3d_only(session_factory):
@@ -120,40 +145,71 @@ def test_scene3d_models_cover_every_furniture_key():
 
 
 def test_widget_title_screen_start_and_back(progress):
+    """v10 主畫面：封面＋大標題、左邊四顆按鈕（遊戲／測試／設定／結束）；選關在 ⚙️ 設定裡；遊戲中左上「⬅ 返回」。"""
     pytest.importorskip("ipywidgets")
     from bendan.ui.widget_mode import WidgetGame
     ui = WidgetGame(0, "serious", tick=0.01, progress=progress, seed=0)
     try:
         assert ui.on_title and ui.title_screen.layout.display == "flex" and ui.game_screen.layout.display == "none"
         assert "bd-cover-main" in ui.cover.value and "data:image/jpeg;base64," in ui.cover.value
-        assert ui.dd_level in ui.title_screen.children and ui.btn_start in ui.title_screen.children
-        assert not hasattr(ui, "btn_next")                                   # 遊戲中不能選關
+        assert "bd-version" in ui.cover.value and "開啟遊戲視窗" in ui.launch.value
+        assert [b.description for b in (ui.btn_play, ui.btn_test, ui.btn_settings, ui.btn_quit)] == \
+            ["🎮 遊戲", "🧪 測試", "⚙️ 設定", "結束"]
+        assert ui.dd_level in ui.settings_panel.children and ui.settings_panel.layout.display == "none"
+        ui.btn_settings.value = True
+        assert ui.settings_panel.layout.display == "flex"
+        assert not hasattr(ui, "btn_next") and not hasattr(ui, "tb_mode")   # 遊戲中不能選關；玩家只有賣蠢模式
         ui.dd_level.value = 2
         assert "第 2 關" in ui.level_info.value and ui.session.game.level_id == 0   # 選了還沒開始
         ui._on_start(None)
         assert not ui.on_title and ui.session.game.level_id == 2 and ui.game_screen.layout.display == "flex"
-        assert "data-act='cam'" in ui._head_html()                           # 右上：換視角
-        assert "data-act='quality'" in ui._head_html() and "data-act='stats'" in ui._head_html()   # 3D 畫質／效能面板
+        assert ui.settings_panel.layout.display == "none"
+        assert "data-act='back'" in ui._head_html()                           # 左上：返回
+        for act in ("cam", "quality", "stats", "rec", "fullscreen", "reset", "log", "info", "home", "tts"):
+            assert f"data-act='{act}'" in ui.menu.value, act                  # 右上 ⚙️ 選單
+        ui._render(force=True)
+        assert "受損" in ui.status.value or "完好" in ui.status.value
+        assert "bd-dlg" in ui.bubble.value
         ui._take_input("/level 5")
         assert ui.session.game.level_id == 2 and "返回" in ui.say            # 遊戲中打指令也不能換關
-        ui._on_back(None)
+        ui.act_in.value = json.dumps({"a": "info", "id": 1})                  # HTML 按鈕 → Python
+        assert ui.extra.layout.display == "block" and "成就" in ui.extra.value
+        ui.act_in.value = json.dumps({"a": "close-extra", "id": 2})
+        assert ui.extra.layout.display == "none"
+        ui.act_in.value = json.dumps({"a": "back", "id": 3})
         assert ui.on_title and ui.title_screen.layout.display == "flex"
     finally:
         ui.quit()
 
 
+def test_result_card_shows_after_level_ends(progress):
+    """過關或失敗：正中間跳出結算卡片，有「再玩一次」和「回主畫面」。"""
+    pytest.importorskip("ipywidgets")
+    from bendan.ui.widget_mode import WidgetGame
+    ui = WidgetGame(0, "serious", tick=0.01, progress=progress, seed=0)
+    try:
+        ui._on_start(None)
+        ui.session._absorb(ui.session.game.fail("time_up", "測試：時間到"))
+        ui._render(force=True)
+        assert ui.result.layout.display == "block" and "data-act='reset'" in ui.result.value
+        assert "data-act='back'" in ui.result.value and "步數用完" in ui.result.value
+        assert "沒有受損" in ui.result.value and "步數用不到一半" in ui.result.value
+        ui.act_in.value = json.dumps({"a": "reset", "id": 1})
+        ui._render(force=True)
+        assert ui.result.layout.display == "none" and not ui.session.game.over
+    finally:
+        ui.quit()
 
-def test_hud_splits_mood_change_into_tone_and_events(session_factory):
-    """罵它 -15，但同一句吸到灰塵又加回來：HUD 要分開寫，不然看起來像「罵了反而變開心」。"""
-    from bendan.render.hud import meters_html
+
+def test_hud_has_no_mood_bp_battery_or_combo(session_factory):
+    """v10：畫面上不顯示心情、血壓、電量、連擊（罵它只會頂嘴）。"""
+    from bendan.render.hud import meters_html, status_chips_html, status_line
     s = session_factory(0, "silly")
     drive(s, "笨蛋，往前走三格然後吸")
-    html_ = meters_html(s)
-    assert "這句：語氣 -15" in html_
-    s.mood.apply_events([{"type": "cleaned"}] * 3)     # 同一句又吸到三坨灰塵
-    assert "這句：語氣 -15、事件 +9" in meters_html(s)
-    drive(s, "右轉")                                 # 新的一句：重新計算
-    assert "語氣 -15" not in meters_html(s)
+    out = meters_html(s) + status_chips_html(s) + status_line(s)
+    for word in ("心情", "血壓", "電量", "連擊", "mmHg"):
+        assert word not in out, word
+    assert "受損" in out and "步" in out
 
 
 def test_robot_stops_to_listen_while_the_model_thinks(progress):
@@ -192,14 +248,63 @@ def test_record_button_and_director_are_wired(progress):
         assert key in SCENE3D_JS, key
     ui = WidgetGame(1, "serious", tick=0.01, progress=progress, seed=0)
     try:
-        assert "data-act='rec'" in ui._head_html() and "🎬 錄影" in ui._head_html()
+        assert "data-act='rec'" in ui.menu.value and "🎬 錄影" in ui.menu.value
         assert "toggleRec" in ui.js.value and "bd-recording" in ui.js.value
         ui._take_input("往前走 1 公尺")
         for _ in range(300):
             if ui.future is None and not ui.session.busy():
                 break
             time.sleep(0.01)
-        bot = json.loads(ui._bot_html(None).split("'bd-botjs'>")[1].split("</script>")[0])
+        bot = json.loads(ui._bot_html().split("'bd-botjs'>")[1].split("</script>")[0])
         assert bot["cmd"] == "往前走 1 公尺" and bot["cmdN"] >= 1 and bot["lv"]
     finally:
         ui.quit()
+
+
+def test_say_shows_before_the_robot_moves_and_is_not_repeated(progress):
+    """v10 先講話再動：串流的 say 先進對話框（不再是「想一下」），動作到了以後不會再講一次（語音才不會唸兩次）。"""
+    pytest.importorskip("ipywidgets")
+    from concurrent.futures import Future
+
+    from bendan.ui.widget_mode import WidgetGame
+    ui = WidgetGame(1, "serious", tick=0.01, feedback_rounds=0, progress=progress, seed=0)
+    try:
+        pending, info = Future(), {"command": "往前走 50 公分", "kind": "command", "depth": 0, "t0": time.perf_counter()}
+        ui.future_info, ui.future = info, pending
+        ui._render(force=True)
+        assert "想一下" in ui.bubble.value
+        n = ui.say_n
+        ui._early_say(info, "出發囉！")
+        ui._render(force=True)
+        assert "出發囉！" in ui.bubble.value and "想一下" not in ui.bubble.value and ui.say_n == n + 1
+        pos = ui.session.game.pos
+        assert ui._listening() and ui.session.game.pos == pos          # 動作還沒到：笨笨先不動
+        pending.set_result({"actions": [{"op": "forward", "n": 1}], "say": "出發囉！", "ok": True, "format_ok": True,
+                            "raws": [], "latency": 0.5})
+        for _ in range(200):
+            if ui.future is None and not ui.session.busy():
+                break
+            time.sleep(0.01)
+        assert ui.session.game.pos != pos and ui.say_n == n + 1 and ui.say == "出發囉！"
+        info2 = {"discard": True}
+        ui._early_say(info2, "不要講")                                   # 被「停」取消的那句不講
+        assert ui.say == "出發囉！"
+    finally:
+        ui.quit()
+
+
+def test_dialog_waiting_text_changes_with_time(session_factory):
+    from bendan.render import dialog_html
+    s = session_factory(1)
+    assert "想一下" in dialog_html(s, "", True) and "還在想" in dialog_html(s, "", True, waited=4)
+    assert "按「停」" in dialog_html(s, "", True, waited=9) and "好" in dialog_html(s, "好", False, waited=9)
+
+
+def test_graphics_default_auto_with_manual_choices():
+    """v10 畫質：預設「自動」（卡了降一級），⚙️ 設定還是可以手選低／中／高。"""
+    from bendan.ui.widget_mode import QUALITY_HTML, SCENE3D_JS
+    assert all(f"data-q='{k}'" in QUALITY_HTML for k in ("auto", "low", "mid", "high"))
+    assert "return QUALITY[q] ? q : 'auto'" in SCENE3D_JS and "function autoTune" in SCENE3D_JS
+    assert "QCYCLE = ['auto', 'low', 'mid', 'high']" in SCENE3D_JS
+    assert ".bd-static" in SCENE3D_JS and "dyn.skey !== staticSt.skey" in SCENE3D_JS     # 地圖另外送、對得上才用
+    assert "owner_faint" not in SCENE3D_JS and "步數用完了" in SCENE3D_JS

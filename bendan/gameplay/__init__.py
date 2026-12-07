@@ -2,19 +2,17 @@
 
 | 模組 | 玩法 |
 |---|---|
-| mood | 笨笨的心情：語氣會影響它聽不聽話、會不會頂嘴或拒絕 |
-| pressure | 主人血壓計：出包會飆血壓，爆表就失敗 |
-| scoring | 分數、連擊、星級評價 |
+| mood | 語氣分析：罵它會頂嘴、好好說話會撒嬌；`Temper`（v10.1）：罵它之後不一定照做（不影響分數；`Mood` 只留給評估的心情實驗） |
+| scoring | 分數與星級評價（全部吸完／沒有受損／步數用不到一半） |
 | incidents | 突發事件：寵物亂跑、打翻果汁、狗便便、門鈴 |
 | achievements | 成就 |
 | progress | 存檔與關卡解鎖 |
 """
 from .achievements import ACHIEVEMENTS, check_achievements
 from .incidents import IncidentDirector
-from .mood import Mood, Tone, analyze_tone
-from .pressure import BloodPressure
+from .mood import Mood, Temper, Tone, analyze_tone, contrary_actions, tone_prompt
 from .progress import Progress
-from .scoring import Scoreboard, stars_text
+from .scoring import Scoreboard, star_checks, stars_text
 
-__all__ = ["ACHIEVEMENTS", "BloodPressure", "IncidentDirector", "Mood", "Progress", "Scoreboard", "Tone",
-           "analyze_tone", "check_achievements", "stars_text"]
+__all__ = ["ACHIEVEMENTS", "IncidentDirector", "Mood", "Progress", "Scoreboard", "Temper", "Tone", "analyze_tone",
+           "check_achievements", "contrary_actions", "star_checks", "stars_text", "tone_prompt"]

@@ -1,4 +1,8 @@
-"""⛶ 全螢幕遊戲版面、🙈 隱藏介面、🌙 夜間、錄影畫質、自動降畫質：檢查產生出來的 CSS／JS 內容。"""
+"""⛶ 全螢幕、🙈 隱藏介面、🌙 夜間、錄影畫質、畫質「自動」：檢查產生出來的 CSS／JS 內容。
+
+v10 合併說明：main 的 bd-fs 滿版 CSS 版面、標題列按鈕、只降不升的 ADAPT_* 自動降畫質都被 v10 的設計取代
+（遊戲本來就開在全畫面的獨立視窗、按鈕在右上角 ⚙️ 選單、畫質「自動」會升也會降），對應的測試改成檢查 v10 的做法。
+"""
 import re
 
 import pytest
@@ -24,44 +28,39 @@ def _js_function(src, name):
     raise AssertionError(name)
 
 
-def test_head_has_fullscreen_hideui_and_night_buttons(progress):
+def test_menu_has_fullscreen_hideui_and_night_buttons(progress):
+    # v10：這些按鈕在右上角 ⚙️ 選單（menu_html），快捷鍵寫在模組說明裡（沒有 main 的快捷鍵提示列 ui.keys）
+    menu = widget_mode.menu_html()
+    assert "data-act='fullscreen'" in menu
+    assert "data-act='hideui'" in menu and "🙈 隱藏介面" in menu
+    assert "data-act='night'" in menu and "🌙 夜間" in menu
+    assert "data-act='rec-lock'" in menu and "bd-lockbtn" in menu
+    assert "F＝全螢幕" in widget_mode.__doc__ and "H＝隱藏" in widget_mode.__doc__ and "N＝🌙 夜間" in widget_mode.__doc__
     pytest.importorskip("ipywidgets")
     ui = widget_mode.WidgetGame(1, "serious", tick=0.01, progress=progress, seed=0)
     try:
-        head = ui._head_html()
-        assert "data-act='fullscreen'" in head
-        assert "data-act='hideui'" in head and "🙈 隱藏介面" in head
-        assert "data-act='night'" in head and "🌙 夜間" in head
-        assert "<kbd>F</kbd> 全螢幕" in ui.keys.value and "<kbd>H</kbd> 隱藏介面" in ui.keys.value
-        # 版面要靠這些 class 找到元素
-        for w, cls in ((ui.game_screen, "bd-gamescreen"), (ui.board3d, "bd-board3dw"), (ui.board, "bd-boardw"),
-                       (ui.extra, "bd-extra")):
+        # 隱藏介面的 CSS 要靠這些 class 找到元素
+        for w, cls in ((ui.game_screen, "bd-gamescreen"), (ui.board3d, "bd-3dwrap"), (ui.extra, "bd-extraw")):
             assert cls in w._dom_classes, cls
     finally:
         ui.quit()
 
 
-def test_fullscreen_layout_css_fills_viewport():
-    root = _css_rule(".bendan-game.bd-fs")
-    assert "position:fixed" in root and "100vw" in root and "100vh" in root
-    host = _css_rule(".bd-fs .bd-3dhost")
-    assert "position:fixed" in host and "100vw" in host and "100vh" in host and "z-index:-1" in host
-    canvas = _css_rule(".bd-fs .bd-3dhost canvas")
+def test_3d_fills_game_window_css():
+    # v10：3D 畫面本來就佔滿整個遊戲視窗（沒有 main 的 bd-fs 滿版版面）
+    assert "bd-fs" not in GAME_CSS
+    assert "inset:0" in _css_rule(".bd-3dhost")
+    canvas = _css_rule(".bd-3dhost canvas")
     assert "width:100%!important" in canvas and "height:100%!important" in canvas
-    # 介面疊在畫面上：覆蓋層本身不擋滑鼠，按鈕列、輸入框、對話框要能點
-    assert "pointer-events:none" in _css_rule(".bd-fs .bd-gamescreen")
-    assert re.search(r"\.bd-fs \.bd-topbar,[^{]*\.bd-fs \.bendan-inputrow,[^{]*\.bd-fs \.bd-bubble[^{]*\{pointer-events:auto\}",
-                     GAME_CSS)
 
 
-def test_fullscreen_api_just_toggles_bd_fs_class():
+def test_fit_canvas_uses_host_size_and_buffer_cap():
     assert "root.addEventListener('fullscreenchange'" in GAME_JS
     assert "var fs = root.ownerDocument.fullscreenElement === root;" in GAME_JS
-    assert "root.classList.toggle('bd-fs', fs);" in GAME_JS
-    # 3D 畫布高度：全螢幕版面用 host 的實際高度，平常才是 寬×0.6
+    # 3D 畫布高度（v10）：主機有高度就用主機的實際高度，舊版面沒有高度時才是 寬×0.6；繪圖緩衝區最寬 1920
     fit = _js_function(SCENE3D_JS, "fitCanvas")
-    assert "root.classList.contains('bd-fs')" in fit
-    assert "fs ? (host.clientHeight" in fit and "Math.round(W * 0.6)" in fit
+    assert "bd-fs" not in fit
+    assert "host.clientHeight > 80 ? host.clientHeight : Math.round(W * 0.6)" in fit
     assert "FS_MAX_BUFFER_W / W" in fit and "var FS_MAX_BUFFER_W = 1920" in SCENE3D_JS
     assert "fitCanvas(now)" in _js_function(SCENE3D_JS, "loop")
 
@@ -78,8 +77,7 @@ def test_shortcuts_ignored_while_typing():
 
 def test_hide_ui_hides_everything_but_canvas_and_is_scriptable():
     assert ".bd-noui .bd-3dhost>:not(canvas)" in GAME_CSS
-    assert ".bd-noui .bendan-left>:not(.bd-board3dw)" in GAME_CSS and ".bd-noui .bendan-right" in GAME_CSS
-    assert ".bd-noui .bd-gamescreen>:not(.bendan-main)" in GAME_CSS
+    assert ".bd-noui .bd-gamescreen>:not(.bd-3dwrap)" in GAME_CSS          # v10 版面：只留 3D 那一層
     assert "root.__bendanUI = { hideUI:" in GAME_JS and "isUIHidden: isUIHidden" in GAME_JS
     hide = _js_function(GAME_JS, "setUIHidden")
     assert "bd-noui" in hide and "按 <kbd>H</kbd>" in hide          # 隱藏時提示怎麼叫回來
@@ -96,16 +94,14 @@ def test_recording_quality_for_big_canvas():
     assert "5000000 }" not in start
 
 
-def test_adaptive_quality_constants_and_rules():
-    m = re.search(r"var ADAPT_MIN_FPS = (\d+), ADAPT_WINDOWS = (\d+), ADAPT_WINDOW_MS = (\d+), "
-                  r"ADAPT_COOLDOWN_MS = (\d+), ADAPT_GRACE_MS = (\d+);", SCENE3D_JS)
-    assert m and tuple(map(int, m.groups())) == (40, 3, 1000, 10000, 5000)
-    assert SCENE3D_JS.index("var ADAPT_MIN_FPS") < SCENE3D_JS.index("async function make3d")
-    adapt = _js_function(SCENE3D_JS, "adaptQuality")
-    assert "!REC" in adapt and "!adapt.idle" in adapt and "now - levelAt > ADAPT_GRACE_MS" in adapt
-    assert "setQuality(QORDER[qi - 1], true)" in adapt and "qi <= 0" in adapt   # 只降不升、最低就停
-    assert "畫面有點卡，自動把畫質降到「" in adapt
-    assert "QORDER[qi + 1]" not in SCENE3D_JS
+def test_auto_quality_rules():
+    # v10 的畫質「自動」取代 main 只降不升的 ADAPT_*：卡了降一級、一直很順升一級，錄影／閒置／剛換關不量
+    assert "ADAPT_MIN_FPS" not in SCENE3D_JS and "function adaptQuality" not in SCENE3D_JS
+    assert "QCYCLE = ['auto', 'low', 'mid', 'high']" in SCENE3D_JS
+    tune = _js_function(SCENE3D_JS, "autoTune")
+    assert "qmode !== 'auto' || REC || throttled || now < autoHold" in tune
+    assert "applyTier(QORDER[i - 1])" in tune and "applyTier(QORDER[i + 1])" in tune
+    assert "autoHold = levelAt + 3000" in _js_function(SCENE3D_JS, "update")
 
 
 def test_update_only_reuploads_changed_textures_and_compiles_new_scene():
@@ -117,7 +113,7 @@ def test_update_only_reuploads_changed_textures_and_compiles_new_scene():
     assert "if (key === faceKey) return;" in _js_function(SCENE3D_JS, "drawFace")   # 同一張臉不重畫
     assert "if (rebuilt) renderer.compile(scene, camera);" in update
     # 換畫質會清掉 staticKey → update 重建靜態場景 → 也會重新 compile
-    assert "staticKey = ''; update(lastSt);" in _js_function(SCENE3D_JS, "setQuality")
+    assert "staticKey = ''; update(lastSt);" in _js_function(SCENE3D_JS, "applyTier")   # v10：實際換畫質在 applyTier
 
 
 def test_night_mode_is_visual_only():
@@ -132,7 +128,7 @@ def test_night_mode_is_visual_only():
 def test_leaving_fullscreen_restores_ui():
     i = GAME_JS.index("root.addEventListener('fullscreenchange'")
     handler = GAME_JS[i:GAME_JS.index("});", i)]
-    assert "if (!fs) root.classList.remove('bd-noui');" in handler
+    assert "if (!fs) root.classList.remove('bd-noui', 'bd-noui-silent');" in handler
 
 
 def test_shortcut_keys_stop_propagation():

@@ -91,10 +91,12 @@ def reply_schema():
                               "cm": {"type": "integer", "minimum": 1, "maximum": MAX_FORWARD * CELL_CM}}}
     other = {"type": "object", "additionalProperties": False, "required": ["op"],
              "properties": {"op": {"enum": simple}}}
-    return {"type": "object", "additionalProperties": False, "required": ["actions", "say", "emotion"],
-            "properties": {"actions": {"type": "array", "maxItems": MAX_ACTIONS, "items": {"anyOf": [forward, other]}},
-                           "say": {"type": "string"},
-                           "emotion": {"enum": list(EMOTIONS)}}}
+    # v10「先講話再動」：say 排第一個。伺服器照 properties 的順序產生，串流時 say 先出來 → 對話框先顯示、
+    # 語音先唸，動作（比較長）晚一點才到。
+    return {"type": "object", "additionalProperties": False, "required": ["say", "emotion", "actions"],
+            "properties": {"say": {"type": "string"},
+                           "emotion": {"enum": list(EMOTIONS)},
+                           "actions": {"type": "array", "maxItems": MAX_ACTIONS, "items": {"anyOf": [forward, other]}}}}
 
 
 REPLY_SCHEMA = reply_schema()
@@ -156,3 +158,23 @@ def parse_reply(raw):
         return validate_output(extract_json(raw))
     except (ValueError, json.JSONDecodeError) as exc:
         return None, [f"JSON 解析失敗：{exc}"]
+
+
+_SAY_RE = re.compile(r'"say"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def early_say(partial_text):
+    """串流到一半的回覆裡，say 已經完整了嗎？完整就回傳（跟 validate_output 一樣整理過），還沒就回傳 None。
+
+    用在「先講話再動」：模型先產生 say（見 reply_schema 的順序），say 的結尾引號一出現就能先顯示。
+    """
+    m = _SAY_RE.search(partial_text or "")
+    if not m:
+        return None
+    try:
+        say = json.loads('"' + m.group(1) + '"')
+    except ValueError:
+        return None
+    say = to_traditional(say.strip()[:120])
+    return say or None
+

@@ -21,6 +21,9 @@ def fast_fake_llm():
     llm.connect(use_fake=True, verbose=False)
     llm.STATE.fake.think_time = None
     llm.STATE.fake.rng.seed(0)
+    llm.STATE.fakes.clear()                    # 🧪 測試模式每個模型自己的假模型：每個測試重新來
+    from bendan.evaluation import testmode
+    testmode.FAKE_THINK_TIME = None             # 不要假裝思考
     yield
 
 

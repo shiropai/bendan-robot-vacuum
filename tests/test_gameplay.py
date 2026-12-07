@@ -1,8 +1,8 @@
 import random
 from collections import Counter
 
-from bendan.gameplay import (BloodPressure, IncidentDirector, Mood, Progress, Scoreboard, analyze_tone,
-                             check_achievements)
+from bendan.gameplay import (IncidentDirector, Mood, Progress, Scoreboard, analyze_tone, check_achievements,
+                             tone_prompt)
 from bendan.world import Game
 
 
@@ -13,10 +13,18 @@ def test_tone_polite_praise_apology():
     assert {"稱讚", "道歉"} <= set(t.tags) and t.coaxing
 
 
-def test_tone_insult_and_shouting_raise_bp():
+def test_tone_insult_and_shouting():
     t = analyze_tone("笨蛋快點前進！！！")
-    assert t.delta < -15 and t.bp > 0 and not t.coaxing
+    assert t.delta < -15 and not t.coaxing
     assert {"罵人", "催促", "大吼"} <= set(t.tags)
+
+
+def test_tone_prompt_talks_back_but_still_acts():
+    """v10：罵它只會頂嘴（台詞），actions 還是照做；好好說話會撒嬌；沒有語氣標籤就不加這段。"""
+    txt = tone_prompt(analyze_tone("笨蛋往前走"))
+    assert "回嘴" in txt and "照主人的指令做" in txt
+    assert "撒嬌" in tone_prompt(analyze_tone("請往前走"))
+    assert tone_prompt(analyze_tone("往前走")) == "" and tone_prompt(None) == ""
 
 
 def test_robot_name_is_not_an_insult():
@@ -42,33 +50,31 @@ def test_refuse_chance_only_when_upset():
     assert sum(Mood(5).should_refuse(rng) for _ in range(200)) > 50
 
 
-def test_blood_pressure():
-    bp = BloodPressure(0)
-    assert bp.mmhg == 115
-    bp.apply_events([{"type": "smeared"}] * 4)
-    assert bp.maxed and bp.mmhg == 200
-    bp.apply_events([{"type": "cleaned"}])
-    assert bp.peak == 100
-
-
-def test_scoreboard_combo_and_break():
+def test_scoreboard_no_combo():
+    """v10 拿掉連擊：每坨灰塵固定 +100，出包扣分，不會有 combo 事件。"""
     s = Scoreboard()
     out = s.on_events([{"type": "cleaned"}, {"type": "cleaned"}, {"type": "cleaned"}])
-    assert s.score == 100 * 3 + 50 + 100 and s.best_combo == 3 and out[-1]["combo"] == 3
-    out = s.on_events([{"type": "lego"}])
-    assert s.combo == 0 and out[0]["type"] == "combo_break"
+    assert s.score == 300 and out == []
+    s.on_events([{"type": "lego"}])
+    assert s.score == 270 and not hasattr(s, "combo")
 
 
-def test_stars():
+def test_stars_cleared_no_damage_half_steps():
+    """v10 星級：全部吸完、沒有受損、步數用不到一半，各一顆；沒過關 0 顆。"""
     g = Game(0)
+    assert g.step_limit and g.step_limit > 20          # 每一關都有步數上限（新手關比較寬）
+    r = Scoreboard().finalize(g, n_commands=2)
+    assert r["stars"] == 0 and not r["cleared"]
     g.cleared = True
-    r = Scoreboard().finalize(g, n_commands=2, bp=BloodPressure(10), mood=Mood(60))
-    assert r["stars"] == 3
-    r = Scoreboard().finalize(g, n_commands=9, bp=BloodPressure(10), mood=Mood(60))
+    g.steps = g.step_limit // 2 - 1
+    r = Scoreboard().finalize(g, n_commands=2)
+    assert r["stars"] == 3 and [ok for *_, ok in r["star_checks"]] == [True, True, True]
+    r = Scoreboard().finalize(g, n_commands=2, damaged=1)
+    assert r["stars"] == 2 and dict((k, ok) for k, _, ok in r["star_checks"])["no_damage"] is False
+    g.steps = g.step_limit // 2 + 1
+    r = Scoreboard().finalize(g, n_commands=2, damaged=1)
     assert r["stars"] == 1
-    g.violations = 1
-    r = Scoreboard().finalize(g, n_commands=1, bp=BloodPressure(10), mood=Mood(60))
-    assert r["stars"] == 2
+    assert "best_combo" not in r and "bp_peak_mmhg" not in r
 
 
 def test_spill_adds_dirt():
@@ -110,11 +116,20 @@ def test_dog_poop_needs_dog():
 
 
 def test_achievements():
-    stats = {"events": Counter(sucked_cat=2), "tones": Counter(), "mood": Mood(60), "bp": BloodPressure(0),
-             "level_id": 1, "total_dirt": 3,
-             "result": {"cleared": True, "stars": 3, "n_commands": 2, "best_combo": 3, "failed": None}}
+    checks = [("cleared", "全部吸完", True), ("no_damage", "沒有受損", True), ("fast", "步數用不到一半", True)]
+    stats = {"events": Counter(sucked_cat=2), "tones": Counter(), "level_id": 1, "total_dirt": 3,
+             "result": {"cleared": True, "stars": 3, "n_commands": 2, "failed": None, "star_checks": checks}}
     got = {a["id"] for a in check_achievements(stats, Counter(lego=5))}
-    assert {"first_clear", "three_stars", "gentle", "one_liner", "combo3", "cat_vacuum", "lego_victim"} <= got
+    assert {"first_clear", "three_stars", "gentle", "one_liner", "speedy", "cat_vacuum", "lego_victim"} <= got
+    assert "talkback" not in got
+    stats["tones"] = Counter({"罵人": 1})
+    assert "talkback" in {a["id"] for a in check_achievements(stats, Counter())}
+    from bendan.gameplay.achievements import BY_ID
+    assert not {"coaxer", "combo3", "bp_max", "dead_battery"} & set(BY_ID)
+    assert BY_ID["rebel"]["name"] == "叛逆期"              # v10.1：改成「罵到它鬧脾氣」
+    assert "rebel" not in got
+    stats["events"] = Counter(sulk=1)
+    assert "rebel" in {a["id"] for a in check_achievements(stats, Counter())}
     assert "first_clear" not in {a["id"] for a in check_achievements(stats, Counter(), already={"first_clear"})}
 
 
@@ -140,11 +155,23 @@ def test_mood_prompt_softens_after_kind_words():
     assert m.name == "不爽" and "氣消了一點" in m.prompt_text()
 
 
-def test_pick_quote_prefers_refusals_and_feedback():
+def test_pick_quote_prefers_talkback_and_feedback():
     from bendan.session import pick_quote
     quotes = [{"say": "前進！", "emotion": "得意"},
               {"say": "撞到貓不是我的錯啦", "emotion": "委屈", "kind": "feedback"},
-              {"say": "你說請我才要動", "emotion": "生氣", "refused": True}]
-    assert pick_quote(quotes) == "你說請我才要動"
+              {"say": "罵我笨？你才笨", "emotion": "生氣", "insulted": True}]
+    assert pick_quote(quotes) == "罵我笨？你才笨"
     assert pick_quote(quotes[:2]) == "撞到貓不是我的錯啦"
     assert pick_quote([]) == ""
+
+
+def test_score_never_negative_and_gentle_tutorial():
+    """v10（組員回報 #4）：分數最低 0；新手關受損不另外扣分。"""
+    s = Scoreboard()
+    s.on_events([{"type": "collision"}, {"type": "damaged"}])
+    assert s.score == 0
+    s.on_events([{"type": "cleaned"}, {"type": "collision"}, {"type": "damaged"}])
+    assert s.score == 10                         # 100 − 30 − 60
+    t = Scoreboard(gentle=True)
+    t.on_events([{"type": "cleaned"}, {"type": "collision"}, {"type": "damaged"}])
+    assert t.score == 70                         # 新手關：只扣碰撞的 30

@@ -1,16 +1,27 @@
   // ===== 🧊 3D 遊戲畫面（Three.js）— v8 起是唯一的畫面 =====
   // Python 每次重畫都放一份世界狀態 JSON 到 .bd-state；素材包（家具 OBJ、寵物 GLB）一開始就放在 .bd-assets。
+  // v10：地圖、牆、家具另外放在 .bd-static（一關只送一次），兩份的 skey 對得上才合起來用。
   // 靜態場景（地板、牆、天花板、家具、燈）每一關只建一次；灰塵、物件、寵物、笨笨每次更新。
   // v8：牆壁加高、加天花板（俯瞰時自動「剖面」把牆降低、天花板隱形）；牆面就在格子邊界上，撞牆時笨笨真的貼上牆；
   //     受損兩階段（冒煙 → 爆炸）、掉進地洞、香蕉皮、地震……都有動畫和音效（音效跟 🔊 一起開關）。
-  var T3 = null, loading3d = null, lastState = '';
+  var T3 = null, loading3d = null, lastState = '', lastStatic = '', staticSt = null, firstSt = null;
+  // 讀最新的世界狀態：靜態（有變才重新解析）＋動態。沒變、或靜態那份還沒到（skey 對不上）就回傳 null。
+  function readState() {
+    var s = q('.bd-state'), z = q('.bd-static');
+    if (!s || !z || (s.textContent === lastState && z.textContent === lastStatic)) return null;
+    if (z.textContent !== lastStatic) { lastStatic = z.textContent; staticSt = JSON.parse(lastStatic); }
+    var dyn = JSON.parse(s.textContent);
+    if (!staticSt || dyn.skey !== staticSt.skey) return null;
+    lastState = s.textContent;
+    return Object.assign({}, staticSt, dyn);
+  }
   function check3d() {
-    var s = q('.bd-state'), host = q('.bd-3dhost');
-    if (!s || !host || s.textContent === lastState) return;
-    if (T3) { lastState = s.textContent; T3.update(JSON.parse(lastState)); return; }
+    var host = q('.bd-3dhost'); if (!host) return;
+    if (T3) { var st = readState(); if (st) T3.update(st); return; }
     var a = q('.bd-assets');
     if (!a || !a.textContent || loading3d) return;
-    lastState = s.textContent;
+    firstSt = readState() || firstSt;
+    if (!firstSt) return;
     host.innerHTML = "<div class='bd-3dmsg'>🧊 正在佈置房間……（第一次要下載 three.js）</div>";
     var B = THREE_BASE;
     loading3d = Promise.all([import(B + '/+esm'), import(B + '/examples/jsm/loaders/GLTFLoader.js/+esm'),
@@ -20,7 +31,7 @@
         return make3d({ THREE: m[0], GLTFLoader: m[1].GLTFLoader, OBJLoader: m[2].OBJLoader, clone: m[3].clone,
                         RoomEnvironment: m[4].RoomEnvironment }, host, JSON.parse(a.textContent));
       })
-      .then(function (t) { T3 = t; T3.update(JSON.parse(lastState)); })
+      .then(function (t) { T3 = t; T3.update(readState() || firstSt); if (root.__bendanMarkQuality) root.__bendanMarkQuality(); })
       .catch(function (err) {
         loading3d = null;
         host.innerHTML = "<div class='bd-3dmsg'>😵 3D 載入失敗：" + err.message +
@@ -157,12 +168,6 @@
     },
     banana_cat: function (a) { [0, 1.5].forEach(function (d) { voice(a, 'sawtooth', [[0, 520], [0.3, 660], [1.2, 360]], [[0, [730, 1100]], [1.2, [700, 1000]]], 1.25, 0.8, d, [6, 18]); }); },
     scream_cat: function (a) { voice(a, 'sawtooth', [[0, 1000], [0.15, 1500], [0.8, 950]], [[0, [900, 2600]], [0.8, [800, 2400]]], 0.8, 0.5, 0, [22, 220]); hiss(a, 3000, 1.2, 0.7, 0.07); },
-    xp_shutdown: function (a) {                               // 柔和的四音下行和弦＋晚一點的小聲回音（假殘響）
-      [784, 659, 523, 392].forEach(function (f, i) {
-        var d = i * 0.32;
-        note(a, 'sine', f, 1.4, 0.15, d, { att: 0.03 }); note(a, 'triangle', f / 2, 1.2, 0.06, d, { att: 0.03 }); note(a, 'sine', f, 1.0, 0.045, d + 0.24, { att: 0.03 });
-      });
-    },
     backrooms: function (a) {                                 // 日光燈：60 Hz＋120 Hz 嗡嗡聲＋燈管閃的滋滋聲
       note(a, 'sine', 60, 4.0, 0.16, 0, { att: 0.3, hold: true }); note(a, 'sawtooth', 120, 4.0, 0.05, 0, { att: 0.3, lp: 420, hold: true });
       for (var i = 0; i < 14; i++) hiss(a, 2500 + Math.random() * 2500, 3, 0.02 + Math.random() * 0.03, 0.12, Math.random() * 3.8);
@@ -225,18 +230,16 @@
     mid: { label: '中', pr: 1.5, shadow: 1024, lights: 3, parts: 280, furnShadow: false },
     high: { label: '高', pr: 2, shadow: 2048, lights: 6, parts: 420, furnShadow: true }
   };
-  var QORDER = ['low', 'mid', 'high'];
-  // 自動降畫質：沒在錄影、畫面在動（不是閒置降速）時，連續 ADAPT_WINDOWS 個一秒的 FPS 都低於 ADAPT_MIN_FPS 就降一級。
-  // 只降不升、兩次之間至少隔 ADAPT_COOLDOWN_MS；剛進關卡的 ADAPT_GRACE_MS 內不算（載入、編譯 shader 本來就會卡）。
-  var ADAPT_MIN_FPS = 40, ADAPT_WINDOWS = 3, ADAPT_WINDOW_MS = 1000, ADAPT_COOLDOWN_MS = 10000, ADAPT_GRACE_MS = 5000;
-  var FS_MAX_BUFFER_W = 1920;                                   // 全螢幕版面：繪圖緩衝區最寬 1920 px（4K 螢幕也不會畫 3840 寬）
-  function savedQuality() { try { var q = localStorage.getItem('bendan-quality'); return QUALITY[q] ? q : 'mid'; } catch (e) { return 'mid'; } }
-  var FAIL_TXT = { exploded: '💥 笨笨爆炸了', owner_faint: '🤯 主人氣昏了', out_of_battery: '🪫 沒電了', time_up: '⏱️ 時間到' };
+  var QORDER = ['low', 'mid', 'high'], QCYCLE = ['auto', 'low', 'mid', 'high'];
+  // v10：預設「自動」（從中開始，卡了就降一級、一直很順就升一級）；手動選低／中／高就固定不動
+  var FS_MAX_BUFFER_W = 1920;                                   // 繪圖緩衝區最寬 1920 px（4K 螢幕也不會畫 3840 寬）
+  function savedQuality() { try { var q = localStorage.getItem('bendan-quality'); return QUALITY[q] ? q : 'auto'; } catch (e) { return 'auto'; } }
+  var FAIL_TXT = { exploded: '💥 笨笨爆炸了', out_of_battery: '🪫 沒電了', time_up: '👣 步數用完了' };
 
   async function make3d(L, host, assets) {
     var THREE = L.THREE;
     host.innerHTML = '';
-    var quality = savedQuality(), Q = QUALITY[quality];       // 課程 JupyterHub／學生筆電預設「中」
+    var qmode = savedQuality(), quality = qmode === 'auto' ? 'mid' : qmode, Q = QUALITY[quality];   // 自動：從「中」開始
     var renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.shadowMap.enabled = Q.shadow > 0; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
@@ -889,8 +892,7 @@
     // 狀態裡的 robot.acts＝[[id, seq], ...]：只演 seq 比上次看到的大的（剛打開畫面時不補演舊的）。
     var CAT_ACTS = { clap: 2.2, oiia: 2.2, huh: 1.6, sad_violin: 4.2, maxwell: 3.8, banana_cat: 3.2, scream_cat: 1.1 };   // 秒
     var TUNG_IDLE_MS = 20000;                 // 🌙 夜間（或暗的關卡）＋笨笨 20 秒沒動 → Tung Tung Tung Sahur（memes.TUNG_IDLE_S）
-    var EXPOSURE = renderer.toneMappingExposure;
-    var actSeq = null, actTurn = null, actLog = [], BRM = null, XP = null, live = {}, idleSince = performance.now();
+    var actSeq = null, actTurn = null, actLog = [], BRM = null, live = {}, idleSince = performance.now();
     var AX = new THREE.Vector3(1, 0, 0), AZ = new THREE.Vector3(0, 0, 1);
     var q1 = new THREE.Quaternion(), q2 = new THREE.Quaternion(), q3 = new THREE.Quaternion(), v1 = new THREE.Vector3();
     function allCats() { return pets.cat.concat(riderCat ? [riderCat] : []); }
@@ -1133,16 +1135,13 @@
       lamps.forEach(function (l) { if (l.userData.light) l.userData.light.intensity *= BRM.f; });
     }
     function endBackrooms() { if (!BRM) return; hemi.color.copy(BRM.hc); hemi.groundColor.copy(BRM.hg); sun.color.copy(BRM.sc); BRM = null; applyLighting(); }
-    // XP 關機：2.5 秒把整個畫面調暗（曝光），換關／重來（newGame）才恢復
-    function startXP() { XP = { t0: performance.now() }; addTween(2.6, function () {}); return true; }
-    function stepXP(now) { if (XP) renderer.toneMappingExposure = EXPOSURE * (1 - 0.95 * ease(Math.min(1, (now - XP.t0) / 2500))); }
     function resetActs() {
       allCats().forEach(endCatAct); Object.keys(live).forEach(despawn); endBackrooms();
-      XP = null; renderer.toneMappingExposure = EXPOSURE; idleSince = performance.now();
+      idleSince = performance.now();
     }
 
     function playAct(id) {
-      var ok = CAT_ACTS[id] ? catAct(id) : id === 'backrooms' ? startBackrooms() : id === 'xp_shutdown' ? startXP() :
+      var ok = CAT_ACTS[id] ? catAct(id) : id === 'backrooms' ? startBackrooms() :
                SCENE_CHARS[id] ? SCENE_CHARS[id]() : false;
       if (!ok) return false;
       sfx('act_' + id);
@@ -1646,7 +1645,7 @@
       var key = [st.level, st.w, st.h, st.walls.length, st.tiles.length, (st.furniture || []).length].join('|');
       var rebuilt = key !== staticKey;
       if (rebuilt) {
-        staticKey = key; buildStatic(st); levelAt = performance.now();
+        staticKey = key; buildStatic(st); levelAt = performance.now(); autoHold = levelAt + 3000;
         ['cat', 'dog', 'roach'].forEach(function (k) { pets[k].forEach(function (p) { scene.remove(p.g); }); pets[k] = []; });
         Object.keys(dynObjs).forEach(function (k) { dynGroup.remove(dynObjs[k]); }); dynObjs = {}; prevDirt = {}; first = true; forbKey = '';
       }
@@ -1959,33 +1958,16 @@
     }
     var clock = new THREE.Clock(), fwd = new THREE.Vector3(), tmp = new THREE.Vector3(), pivot = new THREE.Vector3(), lastSmoke = 0, lastSpark = 0, lastFlame = 0, lastCrack = 0, lastAlarm = 0,
         lastActive = 0, lastRender = 0, frames = 0, statsAt = 0, lastSt = null, wantPos = new THREE.Vector3();
-    // 畫布大小：平常寬＝host 寬、高＝寬×0.6；root 有 bd-fs（全螢幕版面）時高＝host 的實際高度（滿版 100vw×100vh）。
-    // 繪圖緩衝區自己算（像素比固定 1、setSize 不改 CSS），全螢幕時最寬 FS_MAX_BUFFER_W，錄影就是剛好這個大小。
+    // 畫布大小（v10）：3D 畫面佔滿整個遊戲視窗——主機有高度就照主機的大小；舊版面沒有高度時用 5:3。
+    // 繪圖緩衝區自己算（像素比固定 1、setSize 不改 CSS），最寬 FS_MAX_BUFFER_W，錄影就是剛好這個大小。
     function fitCanvas(now) {
-      var fs = root.classList.contains('bd-fs'), win = cvs.ownerDocument.defaultView || window;
-      var W = host.clientWidth || 640, H = fs ? (host.clientHeight || Math.round(W * 0.6)) : Math.round(W * 0.6);
-      var pr = Math.min(Q.pr, win.devicePixelRatio || 1);
-      if (fs) pr = Math.min(pr, FS_MAX_BUFFER_W / W);
+      var win = cvs.ownerDocument.defaultView || window;
+      var W = host.clientWidth || 640, H = host.clientHeight > 80 ? host.clientHeight : Math.round(W * 0.6);
+      var pr = Math.min(Q.pr, win.devicePixelRatio || 1, FS_MAX_BUFFER_W / W);
       var bw = Math.max(1, Math.floor(W * pr + 1e-6)), bh = Math.max(1, Math.floor(H * pr + 1e-6));
       if (cvs.width === bw && cvs.height === bh) return;
       if (renderer.getPixelRatio() !== 1) renderer.setPixelRatio(1);
       renderer.setSize(bw, bh, false); camera.aspect = W / H; camera.updateProjectionMatrix(); lastActive = now;
-    }
-    // 自動降畫質（常數在 QUALITY 旁邊）：每 ADAPT_WINDOW_MS 結算一次；窗口內有閒置降速、錄影、或間隔太長（分頁被藏起來）就不算
-    var adapt = { t0: 0, n: 0, low: 0, idle: false, lastStep: 0 };
-    function adaptQuality(now) {
-      if (!adapt.t0) { adapt.t0 = now; adapt.n = 0; adapt.idle = false; return; }
-      adapt.n++;
-      var span = now - adapt.t0;
-      if (span < ADAPT_WINDOW_MS) return;
-      var fps = adapt.n * 1000 / span, valid = !adapt.idle && !REC && span < ADAPT_WINDOW_MS * 1.5 && now - levelAt > ADAPT_GRACE_MS;
-      adapt.t0 = now; adapt.n = 0; adapt.idle = false;
-      adapt.low = valid && fps < ADAPT_MIN_FPS ? adapt.low + 1 : 0;
-      var qi = QORDER.indexOf(quality);
-      if (adapt.low < ADAPT_WINDOWS || qi <= 0 || now - adapt.lastStep < ADAPT_COOLDOWN_MS) return;
-      adapt.low = 0; adapt.lastStep = now;
-      setQuality(QORDER[qi - 1], true);
-      toast('⚙️ 畫面有點卡，自動把畫質降到「' + Q.label + '」', 5000);
     }
     function ease(k) { return k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2; }
     function loop() {
@@ -1993,7 +1975,6 @@
       win.requestAnimationFrame(loop);
       var dt = Math.min(clock.getDelta(), 0.05), now = performance.now(), T = clock.elapsedTime;
       if (!cvs.isConnected || cvs.offsetParent === null) {               // 畫面被藏起來（主畫面、別的分頁）：完全不畫
-        adapt.idle = true;
         if (REC && now - REC.lastFrame > 5000) stopRec('遊戲畫面被關掉了，自動停止錄影');
         return;
       }
@@ -2002,7 +1983,7 @@
         if (REC.every > 0 && now - REC.lastCut > REC.every) { var ci = CUT_ORDER.indexOf(cam); setCam(CUT_ORDER[(ci + 1) % CUT_ORDER.length], true); REC.lastCut = now; }
       }
       fitCanvas(now);
-      if (now - lastActive > 1500 && now - lastRender < 110) { adapt.idle = true; return; }   // 沒東西在動：降到每秒約 9 張（省電、不燙）
+      if (now - lastActive > 1500 && now - lastRender < 110) { throttled = true; return; }   // 沒東西在動：降到每秒約 9 張（省電、不燙）
       // 計時動畫
       for (var i = tweens.length - 1; i >= 0; i--) {
         var tw = tweens[i], k = Math.min(1, (now - tw.t0) / tw.dur); tw.fn(k);
@@ -2088,7 +2069,7 @@
         });
       });
       if (riderCat) { stepPet(riderCat, dt, now); if (riderCat.hop) { riderCat.hop = Math.max(0, riderCat.hop - dt * 2.5); riderCat.g.position.y = 0.16 + Math.sin(riderCat.hop * Math.PI) * 0.3; } }
-      stepChars(now, dt); stepBackrooms(now); stepXP(now); checkTung(now);
+      stepChars(now, dt); stepBackrooms(now); checkTung(now);
       Object.keys(dynObjs).forEach(function (k3) { var o = dynObjs[k3]; if (o.userData.anim) o.userData.anim(T); });
       fans.forEach(function (f) { f.rotation.y += dt * (dark ? 0 : 4); });
       if (motes) {                                      // 空氣中慢慢飄的灰塵微粒（只在房間裡的相機看得到）
@@ -2141,7 +2122,8 @@
         var hit = raycaster.intersectObjects(wallMeshes, false)[0], ratio = 1;
         if (hit) { var dd = Math.max(0.25, hit.distance - 0.22); ratio = dd / L0; wantPos = pivot.clone().addScaledVector(tmp, dd); wantPos.y += (1 - ratio) * 0.9; }
         // 相機被牆擋住拉近時，改看笨笨前面一點點（不然笨笨會跑到畫面外）
-        wantLook = rp.clone().addScaledVector(fwd, 0.3 + 1.3 * ratio).add(V(0, 0.15 * ratio, 0));
+        // v10：對話框疊在畫面下方，看的點拉近一點，讓笨笨在畫面約 65% 高的地方（不會被對話框蓋住）
+        wantLook = rp.clone().addScaledVector(fwd, 0.3 + 0.45 * ratio).add(V(0, 0.1 * ratio, 0));
       } else if (cam === 'eye') {
         wantPos = rp.clone().addScaledVector(fwd, 0.22).add(V(0, 0.3, 0));
         wantLook = rp.clone().addScaledVector(fwd, 3).add(V(0, 0.22, 0)); snap = true;
@@ -2179,37 +2161,62 @@
       renderFrame(T, dt);
       if (REC) recFrame(now);
       lastRender = now; frames++;
-      adaptQuality(now);
       var moving = motion.moving() || driving || parts.length || tweens.length || override || spin.dur || thinking || (dmg && !wrecked) ||
         debris.some(function (d) { return !d.rest; }) || camPos.distanceToSquared(wantPos) > 0.0004 ||
         ['cat', 'dog', 'roach'].some(function (k) { return pets[k].some(function (pt) { return pt.target && pt.g.position.distanceToSquared(pt.target) > 0.001; }); });
       if (moving) lastActive = now;
       if (now - statsAt > 500) {
         var fps = frames * 1000 / (now - statsAt); frames = 0; statsAt = now;
+        autoTune(fps, now); throttled = false;
         if (stats.style.display !== 'none') {
           var inf = renderer.info;
           stats.textContent = 'FPS ' + fps.toFixed(0) + (now - lastActive > 1500 ? '（閒置）' : '') + '\n繪圖 ' + inf.render.calls + ' 次／' +
-            Math.round(inf.render.triangles / 1000) + 'k 三角形\n幾何 ' + inf.memory.geometries + '／貼圖 ' + inf.memory.textures + '\n畫質：' + Q.label;
+            Math.round(inf.render.triangles / 1000) + 'k 三角形\n幾何 ' + inf.memory.geometries + '／貼圖 ' + inf.memory.textures + '\n畫質：' +
+            (qmode === 'auto' ? '自動（' + Q.label + '）' : Q.label);
         }
       }
     }
-    // 畫質切換：像素比（下一幀 fitCanvas 會照新的 Q.pr 調整畫布）、陰影、燈光、家具投影；燈光和家具要重建靜態場景。
-    // auto＝自動降畫質：不存進 localStorage（下次開還是用玩家自己選的）
-    function setQuality(q, auto) {
-      if (!QUALITY[q]) return quality;
+    // v10 畫質「自動」：每 0.5 秒量一次 FPS（只量「有東西在動、沒降速、分頁在前景」的時候）。
+    // 連續 1.5 秒低於 40 → 降一級；連續 8 秒都 ≥ 55 → 升一級。剛降下來的那一級 60 秒內不再升回去（避免忽高忽低）。
+    var throttled = false, autoSlow = 0, autoFast = 0, autoHold = 0, autoBan = {};
+    function autoTune(fps, now) {
+      var doc = cvs.ownerDocument;
+      if (qmode !== 'auto' || REC || throttled || now < autoHold || now - lastActive > 1500 || (doc && doc.hidden)) { autoSlow = autoFast = 0; return; }
+      var i = QORDER.indexOf(quality);
+      if (fps < 40) { autoFast = 0; autoSlow++; } else if (fps >= 55) { autoSlow = 0; autoFast++; } else { autoSlow = autoFast = 0; }
+      if (autoSlow >= 3 && i > 0) {
+        autoBan[quality] = now + 60000; applyTier(QORDER[i - 1]);
+        hint.textContent = '⚙️ 畫面有點卡：自動把畫質調成「' + Q.label + '」（⚙️ 設定可以手動選）';
+      } else if (autoFast >= 16 && i < QORDER.length - 1 && !(autoBan[QORDER[i + 1]] > now)) {
+        applyTier(QORDER[i + 1]);
+        hint.textContent = '⚙️ 畫面很順：自動把畫質調成「' + Q.label + '」';
+      } else return;
+      autoSlow = autoFast = 0;
+      if (root.__bendanMarkQuality) root.__bendanMarkQuality();
+    }
+    // 畫質切換：q = 'auto'（自動）或 low／mid／high（手動固定）。存在 localStorage，下次開遊戲沿用
+    function setQuality(q) {
+      if (q !== 'auto' && !QUALITY[q]) return qmode;
+      qmode = q; autoSlow = autoFast = 0; autoBan = {};
+      try { localStorage.setItem('bendan-quality', q); } catch (e) {}
+      if (q === 'auto') { autoHold = performance.now() + 3000; hint.textContent = '⚙️ 畫質：自動（依電腦速度調整，目前「' + Q.label + '」）'; return qmode; }
+      applyTier(q);
+      hint.textContent = '⚙️ 畫質：' + Q.label + '（低＝不要陰影、最省；中＝一般；高＝最漂亮）';
+      return qmode;
+    }
+    // 套用某一級畫質：像素比、陰影、燈光、家具投影；燈光和家具要重建靜態場景
+    function applyTier(q) {
       quality = q; Q = QUALITY[q];
-      if (!auto) { try { localStorage.setItem('bendan-quality', q); } catch (e) { /* 儲存被停用（隱私模式、沙盒 iframe）：只是這次的選擇記不住，不影響遊戲 */ } }
+      // 像素比：下一幀 fitCanvas 會照新的 Q.pr 調整繪圖緩衝區
       renderer.shadowMap.enabled = Q.shadow > 0; robotBlob.visible = !renderer.shadowMap.enabled;
       if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
       sun.shadow.mapSize.set(Q.shadow || 512, Q.shadow || 512);
       scene.traverse(function (o) { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) { m.needsUpdate = true; }); });
       if (lastSt) { staticKey = ''; update(lastSt); }
-      hint.textContent = '⚙️ 畫質：' + Q.label + '（低＝不要陰影、最省；中＝預設；高＝最漂亮）';
-      lastActive = performance.now();
-      return quality;
+      lastActive = performance.now(); autoHold = lastActive + 3000;      // 重建場景、編譯 shader 會卡一下：先不量
     }
     // ---------- 🎬 錄影（v9.2）：3D 畫面＋字幕＋音效錄成影片檔；錄影時「導播」每隔幾秒自動換機位 ----------
-    // 錄的是另一張畫布（平常 1280×768；全螢幕版面 bd-fs 時＝3D 畫布的實際大小，例如 1920×1080）：每張 3D 畫面畫好後貼上去，
+    // 錄的是另一張畫布（畫布不到 1280 寬時 1280×768；v10 滿版遊戲視窗＝3D 畫布的實際大小，例如 1920×1080）：每張 3D 畫面畫好後貼上去，
     // 再疊上錄影時間、機位、主人的指令和笨笨的回話（字幕）。寬 ≥ REC_BIG_W 時用 60 fps、16 Mbps，其他維持 30 fps、5 Mbps。
     // 音效（WebAudio）一起錄；笨笨的語音（瀏覽器的 speechSynthesis）抓不到，所以靠字幕。
     var REC = null, lastRec = null, lastRecUrl = null, cctvPick = 0, autoCut = true;
@@ -2229,7 +2236,7 @@
       if (REC) return true;
       if (!cvs.isConnected || cvs.offsetParent === null) { toast('🎬 先按「▶ 開始遊戲」，看到 3D 畫面再錄影。', 6000); return false; }
       var doc = cvs.ownerDocument, win = doc.defaultView || window, MR = win.MediaRecorder || window.MediaRecorder;
-      var fs = root.classList.contains('bd-fs'), c = doc.createElement('canvas');
+      var fs = root.classList.contains('bd-fs') || cvs.width > REC_W, c = doc.createElement('canvas');   // v10 遊戲視窗本來就滿版：畫布比 1280 寬就照實際大小錄
       c.width = fs ? cvs.width : REC_W; c.height = fs ? cvs.height : REC_H;
       if (!c.captureStream || !MR) { toast('😵 這個瀏覽器不能錄影：請用新版 Chrome 或 Edge。', 8000); return false; }
       var type = REC_TYPES.filter(function (t) { return MR.isTypeSupported(t); })[0] || '';
@@ -2316,7 +2323,10 @@
       var R0 = REC, g = R0.g, W = R0.canvas.width, H = R0.canvas.height, st = bot.st || {};
       // 監視器的黑白掃描線在畫面上是 CSS 效果，錄影畫布要自己畫一次
       g.filter = cam === 'cctv' ? 'grayscale(0.45) contrast(1.15) brightness(1.05)' : 'none';
-      try { g.drawImage(cvs, 0, 0, W, H); } catch (e) { g.filter = 'none'; return; }
+      // 遊戲畫面的長寬比會跟著視窗變：裁掉多出來的部分（不要壓扁），填滿 1280×768 的錄影畫布
+      var cw = cvs.width, ch = cvs.height, sx = 0, sy = 0, sw = cw, sh = ch;
+      if (cw / ch > W / H) { sw = ch * W / H; sx = (cw - sw) / 2; } else { sh = cw * H / W; sy = (ch - sh) / 2; }
+      try { g.drawImage(cvs, sx, sy, sw, sh, 0, 0, W, H); } catch (e) { g.filter = 'none'; return; }
       g.filter = 'none';
       if (cam === 'cctv') g.drawImage(cctvMask(W, H), 0, 0);
       R0.lastFrame = now;
@@ -2363,7 +2373,7 @@
       playAct: playAct,
       meme: function () { return { id: memeId, shown: memeSpr.visible ? memeSpr.userData.memeId : null, scale: memeSpr.scale.x }; },
       cycleCam: function () { var i = 0; CAMS.forEach(function (c, k) { if (c[0] === cam) i = k; }); setCam(CAMS[(i + 1) % CAMS.length][0]); return cam; },
-      setQuality: function (q) { return setQuality(q); }, cycleQuality: function () { return setQuality(QORDER[(QORDER.indexOf(quality) + 1) % QORDER.length]); },
+      setQuality: setQuality, cycleQuality: function () { return setQuality(QCYCLE[(QCYCLE.indexOf(qmode) + 1) % QCYCLE.length]); },
       setAutoCut: setAutoCut, toggleAutoCut: function () { return setAutoCut(!autoCut); },
       toggleRec: function (every) { return REC ? stopRec() : startRec(every); },
       startRec: startRec, stopRec: stopRec, recBlob: function () { return lastRec && lastRec.blob; },
@@ -2371,7 +2381,7 @@
                                         : { on: false, last: lastRec && { name: lastRec.name, bytes: lastRec.bytes, type: lastRec.type, seconds: lastRec.seconds } }; },
       setNight: setNight, toggleNight: function () { return setNight(!night); }, isNight: function () { return night; },
       toggleStats: function () { stats.style.display = stats.style.display === 'none' ? 'block' : 'none'; lastActive = performance.now(); return stats.style.display !== 'none'; },
-      perf: function () { var i = renderer.info; return { quality: quality, canvas: [cvs.width, cvs.height], calls: i.render.calls, triangles: i.render.triangles, geometries: i.memory.geometries, textures: i.memory.textures, idle: performance.now() - lastActive > 1500 }; },
+      perf: function () { var i = renderer.info; return { quality: quality, mode: qmode, canvas: [cvs.width, cvs.height], calls: i.render.calls, triangles: i.render.triangles, geometries: i.memory.geometries, textures: i.memory.textures, idle: performance.now() - lastActive > 1500 }; },
       info: function () {
       var n = 0; scene.traverse(function (o) { if (o.isMesh) n++; });
       return { cam: cam, cut: cut, meshes: n, furniture: furnGroups.length, lamps: lamps.length, walls: wallMeshes.length, parts: parts.length,
