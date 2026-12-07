@@ -861,6 +861,7 @@
       var aoM = ao.mesh(aoMat); if (aoM) { aoM.castShadow = aoM.receiveShadow = false; aoM.renderOrder = 1; staticGroup.add(aoM); }
       var aoWM = aoW.mesh(aoWallMat); if (aoWM) { aoWM.castShadow = aoWM.receiveShadow = false; aoWM.renderOrder = 1; decor.add(aoWM); }
       // 哪些牆面前面擺了家具（不掛畫、不裝插座）
+      var wins = [];
       var r = rnd(st.w * 131 + st.h * 17 + st.level.length), furnFace = {};
       (st.furniture || []).forEach(function (f) {
         [[f[0], f[1]], [f[0] + (f[4] === 2 ? f[5] : 0), f[1] + (f[4] === 2 ? f[6] : 0)]].forEach(function (c) {
@@ -916,7 +917,7 @@
           var along = [[d[1], -d[0]], [-d[1], d[0]]], straight = along.every(function (a) { return wall[(x + a[0]) + ',' + (y + a[1])]; });
           if (!straight || furnFace[x + ',' + y + ',' + i]) return;
           var fx = x + d[0] * 0.5, fz = y + d[1] * 0.5, rot = Math.atan2(d[0], d[1]);
-          if (outside && (x * 7 + y * 3) % 5 === 0) { wb.group(windowAt(fx, fz, rot, room === '浴室')); return; }
+          if (outside && (x * 7 + y * 3) % 5 === 0) { wb.group(windowAt(fx, fz, rot, room === '浴室')); wins.push([fx, fz, d, room === '浴室']); return; }
           if (r() < 0.14) wb.group(artAt(fx, fz, rot, Math.floor(r() * 4), (1.4 + r() * 0.25) * U));
           else if (fine && (x * 5 + y * 11) % 19 === 0) socketAt(fx + d[0] * 0.01, fz + d[1] * 0.01, d);
         });
@@ -952,6 +953,7 @@
         if (fine) furnProps(g, pb);
       });
       // 細節烘焙成幾個大 mesh：牆上的（跟著牆一起剖面）、天花板燈具、家具上的小物（「高」畫質才投影）
+      var shafts = fine ? buildShafts(wins) : [];
       wb.build(decor, false); if (fb) fb.build(ceilGroup, false); pb.build(staticGroup, Q.furnShadow);
       if (st.home) { var dk = dock(); dk.position.set(st.home[0], 0, st.home[1]); staticGroup.add(dk); }
       garden(st, r);
@@ -970,7 +972,7 @@
       tm.rotation.x = -Math.PI / 2; tm.position.set(st.w / 2 - 0.5, 0.0025, st.h / 2 - 0.5); tm.renderOrder = 2; staticGroup.add(tm);
       trail = { c: tc, g: tc.getContext('2d'), t: tt, last: null, dirty: false, at: 0 };
       collidables = wallMeshes.concat(furnGroups);
-      makeMotes(st);
+      makeMotes(st, shafts);
     }
     var baseGeo = new THREE.BoxGeometry(1, 0.09, 0.024), crownGeo = new THREE.BoxGeometry(1, 0.08, 0.04);
     // ---------- 室內細節（門框、插座、桌上小物、地毯流蘇）：全部丟進 Baker 合併，畫質「低」不做 ----------
@@ -1051,16 +1053,70 @@
     var leafMats = ['#5f8f4e', '#6fa35a', '#4f7d43'].map(function (c) { return new THREE.MeshStandardMaterial({ color: c, roughness: 0.9, flatShading: true }); });
     var barkMat = new THREE.MeshStandardMaterial({ color: '#7a5636', roughness: 1 }), stoneMat = new THREE.MeshStandardMaterial({ color: '#cfc6b8', roughness: 0.95 });
     var motes = null;
-    function makeMotes(st) {
-      if (motes) scene.remove(motes.pts);
-      var n = Math.min(260, st.tiles.length), pos = new Float32Array(n * 3), base = [];
+    // 空氣微粒：整層一個 Points。中／高畫質用柔邊圓點＋疊加發光，窗戶光束裡多撒一些、比較亮；低畫質維持原本的樣子
+    function makeMotes(st, shafts) {
+      if (motes) { scene.remove(motes.pts); motes.pts.geometry.dispose(); motes.pts.material.dispose(); }
+      var n = Math.min(260, st.tiles.length), base = [], cols = [];
       for (var i = 0; i < n; i++) {
         var t = st.tiles[Math.floor(Math.random() * st.tiles.length)];
-        base.push([t[0] + rr(0.5), 0.3 + Math.random() * (WALL_H - 0.5), t[1] + rr(0.5), Math.random() * 6]);
+        base.push([t[0] + rr(0.5), 0.3 + Math.random() * (WALL_H - 0.5), t[1] + rr(0.5), Math.random() * 6]); cols.push(0.45);
       }
-      var g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      var pts = new THREE.Points(g, new THREE.PointsMaterial({ color: '#fff6dc', size: 0.025, transparent: true, opacity: 0.55, depthWrite: false }));
+      (shafts || []).forEach(function (sh) {                  // 光束裡：沿著光的方向隨機撒
+        for (var k = 0; k < 26 && base.length < 520; k++) {
+          var u = Math.random(), v = Math.random(), tt = Math.random() * sh.tb, p = sh.at(u, v, tt);
+          base.push([p[0], p[1], p[2], Math.random() * 6]); cols.push(1);
+        }
+      });
+      var pos = new Float32Array(base.length * 3), g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      var mat;
+      if (fine) {
+        var ca = new Float32Array(base.length * 3), c0 = new THREE.Color('#fff1d6');
+        cols.forEach(function (k, i) { ca[i * 3] = c0.r * k; ca[i * 3 + 1] = c0.g * k; ca[i * 3 + 2] = c0.b * k; });
+        g.setAttribute('color', new THREE.BufferAttribute(ca, 3));
+        mat = new THREE.PointsMaterial({ map: softTex, size: 0.06, vertexColors: true, transparent: true, opacity: 0.75, depthWrite: false, blending: THREE.AdditiveBlending });
+      } else mat = new THREE.PointsMaterial({ color: '#fff6dc', size: 0.025, transparent: true, opacity: 0.55, depthWrite: false });
+      var pts = new THREE.Points(g, mat); pts.frustumCulled = false;
       motes = { pts: pts, base: base, pos: pos }; scene.add(pts);
+    }
+    // 窗戶光束（假的體積光）：從窗框往房間裡斜斜照到地上的四面稜柱（疊加、不寫深度）＋地上一塊光斑。
+    // 方向跟著太陽（sun 在房子中心的 (−5, 16, 4) 方向，光往 (+5, −4) 水平走）。整層合併成兩個 mesh。
+    var shaftTex = canvasTex(function (g, W, H) {
+      var r = rnd(77); g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+      for (var x = 0; x < W; x++) {
+        var k = 0.55 + 0.45 * r(), edge = Math.min(1, Math.min(x, W - 1 - x) / (W * 0.18));
+        for (var y = 0; y < H; y++) { var v = y / H, a = k * edge * Math.pow(1 - v, 1.6) * Math.min(1, v * 12); g.fillStyle = 'rgba(255,255,255,' + a.toFixed(3) + ')'; g.fillRect(x, H - 1 - y, 1, 1); }
+      }
+    }, 64, null, 64);
+    shaftTex.wrapS = shaftTex.wrapT = THREE.ClampToEdgeWrapping;
+    var patchTex = canvasTex(function (g, S) {
+      var gr = g.createRadialGradient(S / 2, S / 2, S * 0.15, S / 2, S / 2, S * 0.5); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, S, S);
+    }, 64);
+    var shaftMat = new THREE.MeshBasicMaterial({ map: shaftTex, color: '#ffe6b8', transparent: true, opacity: 0.085, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
+    var patchMat = new THREE.MeshBasicMaterial({ map: patchTex, color: '#ffe2ad', transparent: true, opacity: 0.14, depthWrite: false, blending: THREE.AdditiveBlending });
+    var shaftMeshes = [];
+    function buildShafts(wins) {
+      var beam = Quads(), patch = Quads(), list = [], LX = 5 / Math.hypot(5, 4), LZ = -4 / Math.hypot(5, 4);
+      shaftMeshes = [];
+      wins.forEach(function (wv) {
+        var fx = wv[0], fz = wv[1], d = wv[2], small = wv[3], w = small ? 0.7 : 0.9, h = (small ? 0.45 : 1.1) * U, y0 = (small ? 1.5 : 0.9) * U;
+        var ax = d[1], az = -d[0], into = LX * d[0] + LZ * d[1], side = LX * ax + LZ * az;
+        var sh = Math.max(-0.9, Math.min(0.9, side / Math.max(0.35, into))), drop = Math.max(0.75, (y0 + h) / 4.5);
+        function at(u, v, t) {                    // u：窗寬方向 0..1、v：高 0..1、t：往房間裡走多遠
+          var lx = (u - 0.5) * w + sh * t, ly = y0 + v * h - drop * t, lz = 0.03 + t;
+          return [fx + lx * ax + lz * d[0], Math.max(0, ly), fz + lx * az + lz * d[1]];
+        }
+        var C = [[0, 0], [1, 0], [1, 1], [0, 1]].map(function (c) { return at(c[0], c[1], 0); });
+        var E = [[0, 0], [1, 0], [1, 1], [0, 1]].map(function (c) { return at(c[0], c[1], (y0 + c[1] * h) / drop); });
+        for (var i = 0; i < 4; i++) { var j = (i + 1) % 4; beam.quad([C[i], C[j], E[j], E[i]], [0, 1, 0], [[0, 1], [1, 1], [1, 0], [0, 0]]); }
+        var P = E.map(function (e) { return [e[0], 0.007, e[2]]; });
+        var up = (P[1][0] - P[0][0]) * (P[3][2] - P[0][2]) - (P[1][2] - P[0][2]) * (P[3][0] - P[0][0]) < 0;
+        patch.quad(up ? P : [P[1], P[0], P[3], P[2]], [0, 1, 0], [[0, 0], [1, 0], [1, 1], [0, 1]]);
+        list.push({ at: at, tb: y0 / drop });
+      });
+      var bm = beam.mesh(shaftMat), pm = patch.mesh(patchMat);
+      [[bm, decor], [pm, staticGroup]].forEach(function (q) { if (!q[0]) return; q[0].castShadow = q[0].receiveShadow = false; q[0].renderOrder = 4; q[1].add(q[0]); shaftMeshes.push(q[0]); });
+      return list;
     }
     function garden(st, r) {
       var spots = [];
@@ -1455,6 +1511,60 @@
     cvs.addEventListener('pointerleave', function () { drag = null; });
     cvs.addEventListener('wheel', function (e) { if (cam !== 'top') return; e.preventDefault(); dist = Math.max(4, Math.min(40, dist * (1 + e.deltaY * 0.001))); lastActive = performance.now(); }, { passive: false });
 
+    // ---------- 後製（中／高畫質）：泛光（只讓燈、LED、燈條、火光這些超過 1 的亮點發光）、暗角＋底片顆粒；高畫質再加 GTAO 環境光遮蔽 ----------
+    // 外掛模組跟 three.js 本體一樣從 CDN 載入，而且要用到才載（低畫質完全不碰，畫法跟以前一模一樣）。載入失敗就退回一般畫面。
+    var fx = null, fxLoading = false;
+    var FINAL_SHADER = {
+      uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uVig: { value: 0.35 }, uGrain: { value: 0.03 } },
+      vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: 'uniform sampler2D tDiffuse; uniform float uTime, uVig, uGrain; varying vec2 vUv;' +
+        'float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }' +
+        'void main() { vec4 c = texture2D(tDiffuse, vUv); float r = length(vUv - 0.5) * 1.414;' +
+        ' c.rgb *= 1.0 - uVig * smoothstep(0.45, 1.05, r);' +
+        ' c.rgb += (hash(vUv * 917.0 + fract(uTime * 7.3) * 61.0) - 0.5) * uGrain; gl_FragColor = c; }'
+    };
+    function loadFx() {
+      if (fx !== null || fxLoading) return; fxLoading = true;
+      var B = THREE_BASE + '/examples/jsm/postprocessing/';
+      Promise.all(['EffectComposer', 'RenderPass', 'UnrealBloomPass', 'OutputPass', 'ShaderPass', 'GTAOPass'].map(function (n) { return import(B + n + '.js/+esm'); }))
+        .then(function (m) {
+          var w = Math.max(1, cvs.width), h = Math.max(1, cvs.height);
+          var rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4 });   // 多重取樣：後製時也有反鋸齒
+          var comp = new m[0].EffectComposer(renderer, rt); comp.setPixelRatio(1);
+          comp.addPass(new m[1].RenderPass(scene, camera));
+          var ao = new m[5].GTAOPass(scene, camera, w, h); ao.enabled = false; comp.addPass(ao);
+          var aoRender = ao.render.bind(ao);         // GTAO 自己會再畫一次法線／深度：半透明的光束、貼花、微粒不能算進去（不然會變成一大片黑影）
+          ao.render = function () {
+            var hid = []; scene.traverse(function (o) { var mt = o.material; if (o.visible && mt && !Array.isArray(mt) && mt.transparent && !mt.depthWrite) { o.visible = false; hid.push(o); } });
+            aoRender.apply(null, arguments); hid.forEach(function (o) { o.visible = true; });
+          };
+          var bloom = new m[2].UnrealBloomPass(new THREE.Vector2(w, h), 0.5, 0.2, 3.0); comp.addPass(bloom);
+          bloom.compositeMaterial.uniforms.bloomFactors.value = [1.0, 0.55, 0.22, 0.07, 0.02];   // 光暈集中在亮點附近，不要整台笨笨都罩一層藍
+          comp.addPass(new m[3].OutputPass());
+          var fin = new m[4].ShaderPass(FINAL_SHADER); comp.addPass(fin);
+          fx = { comp: comp, ao: ao, bloom: bloom, fin: fin, w: w, h: h };
+          lastActive = performance.now();
+        })
+        .catch(function (e) { fx = false; console.warn('後製效果載入失敗，改用一般畫面：' + e.message); })
+        .then(function () { fxLoading = false; });
+    }
+    // 泛光只想讓「會發光的東西」亮起來：開後製時把燈、LED、燈條、外圈燈環調亮（HDR），門檻設高（3，晚上車頭燈照到的上蓋也不會糊掉），亮面外殼反射的環境光才不會糊成一片
+    var GB = 1, GLOW_C = new THREE.Color('#38bdf8'), LAMP_C = new THREE.Color('#fff4dc');
+    function glowBoost(on) {
+      var g = on ? 4 : 1; if (g === GB) return; GB = g;
+      lampOn.color.copy(LAMP_C).multiplyScalar(on ? 4 : 1); glowMat.color.copy(GLOW_C);
+    }
+    function renderFrame(T, dt) {
+      glowBoost(!!fx && quality !== 'low');
+      if (quality === 'low' || fx === false) { renderer.render(scene, camera); return; }
+      if (!fx) { loadFx(); renderer.render(scene, camera); return; }
+      if (fx.w !== cvs.width || fx.h !== cvs.height) { fx.w = cvs.width; fx.h = cvs.height; fx.comp.setSize(fx.w, fx.h); }   // 畫布大小（全螢幕上限、錄影）跟著變
+      var cc = cam === 'cctv', dim = dark || night;
+      fx.ao.enabled = quality === 'high' && cam !== 'top';
+      fx.bloom.strength = dim ? 0.75 : 0.5; fx.bloom.threshold = 3.0;
+      fx.fin.uniforms.uTime.value = T; fx.fin.uniforms.uVig.value = cc ? 0.7 : dim ? 0.5 : 0.32; fx.fin.uniforms.uGrain.value = cc ? 0.075 : 0.03;
+      fx.comp.render(dt);
+    }
     var clock = new THREE.Clock(), fwd = new THREE.Vector3(), tmp = new THREE.Vector3(), pivot = new THREE.Vector3(), lastSmoke = 0, lastSpark = 0, lastFlame = 0, lastCrack = 0, lastAlarm = 0,
         lastActive = 0, lastRender = 0, frames = 0, statsAt = 0, lastSt = null, wantPos = new THREE.Vector3();
     // 畫布大小：平常寬＝host 寬、高＝寬×0.6；root 有 bd-fs（全螢幕版面）時高＝host 的實際高度（滿版 100vw×100vh）。
@@ -1524,13 +1634,13 @@
         if (!override) body.position.y = busy ? Math.sin(T * 30) * 0.003 : 0;
         brushes.forEach(function (b, i) { b.rotation.y += (i ? -1 : 1) * dt * (vac ? 40 : busy ? 22 : 3); });
         lidar.rotation.y += dt * (busy ? 9 : 2);
-        ringMat.emissiveIntensity = thinking ? 1 + Math.sin(T * 6) * 0.9 : dmg ? (Math.random() < 0.03 * dmg ? 0.05 : 1.6) : 1.6;
+        ringMat.emissiveIntensity = (GB > 1 ? GB * 0.9 : 1) * (thinking ? 1 + Math.sin(T * 6) * 0.9 : dmg ? (Math.random() < 0.03 * dmg ? 0.05 : 1.6) : 1.6);
       }
       hum(vac && busy && !wrecked);
       // 狀態燈慢慢呼吸（受損時變紅、閃得比較快）、底部燈條和地上的光暈跟著一起；夜間／停電時光暈比較明顯
       var breath = 0.5 + 0.5 * Math.sin(T * (dmg ? 5 : 2.2));
-      ledMat.emissive.set(dmg >= 3 ? '#ef4444' : dmg ? '#f59e0b' : '#22c55e'); ledMat.emissiveIntensity = wrecked ? 0 : 0.4 + 2.2 * breath;
-      glowMat.opacity = wrecked ? 0.15 : 0.55 + 0.4 * breath;
+      ledMat.emissive.set(dmg >= 3 ? '#ef4444' : dmg ? '#f59e0b' : '#22c55e'); ledMat.emissiveIntensity = wrecked ? 0 : (0.4 + 2.2 * breath) * GB;
+      glowMat.opacity = wrecked ? 0.15 : 0.55 + 0.4 * breath; glowMat.color.copy(GLOW_C).multiplyScalar(GB > 1 ? GB * 1.2 : 1);
       floorGlow.visible = fine && !wrecked; floorGlowMat.opacity = (dark || night ? 0.5 : 0.16) * (0.6 + 0.4 * breath);
       // 受損 5 級：1 冒煙 → 2 噴火花 → 3 濃煙＋燈號亂閃 → 4 起火 → 5 過熱紅光＋警報＋抖動；殘骸一直冒黑煙
       if ((dmg >= 1 || wrecked) && robot.visible !== false && now - lastSmoke > (wrecked ? 70 : dmg >= 3 ? 75 : dmg >= 2 ? 150 : 220)) {
@@ -1590,6 +1700,7 @@
       fans.forEach(function (f) { f.rotation.y += dt * (dark ? 0 : 4); });
       if (motes) {                                      // 空氣中慢慢飄的灰塵微粒（只在房間裡的相機看得到）
         motes.pts.visible = !dark && cam !== 'top';
+        shaftMeshes.forEach(function (m) { m.visible = !dark && !night; });          // 晚上、停電：沒有陽光
         if (motes.pts.visible) {
           motes.base.forEach(function (b, i) {
             motes.pos[i * 3] = b[0] + Math.sin(T * 0.21 + b[3]) * 0.25; motes.pos[i * 3 + 1] = b[1] + Math.sin(T * 0.13 + b[3] * 2) * 0.15;
@@ -1663,7 +1774,7 @@
           (Array.isArray(m.material) ? m.material : [m.material]).forEach(function (mt) { mt.transparent = near; mt.opacity = near ? 0.2 : 1; mt.depthWrite = !near; });
         });
       });
-      renderer.render(scene, camera);
+      renderFrame(T, dt);
       if (REC) recFrame(now);
       lastRender = now; frames++;
       adaptQuality(now);
