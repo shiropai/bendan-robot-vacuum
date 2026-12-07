@@ -44,7 +44,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .. import llm
-from ..gameplay.memes import pick_meme
+from ..gameplay.memes import CatMemeTracker, pick_meme
 from ..gameplay.progress import Progress
 from ..gameplay.scoring import stars_text
 from ..render import bubble_html, history_html, side_html
@@ -71,6 +71,19 @@ def session_meme(s, thinking=False):
     return pick_meme(emotion=getattr(s, "emotion", None), tags=tuple(getattr(mood, "turn_tags", None) or ()),
                      thinking=bool(thinking), damaged=g.damage > 0, over=g.failed or "",
                      events=cur.get("events", ()) if cur else (), turn=getattr(s, "n_commands", 0))
+
+
+def session_acts(s, tracker, thinking=False):
+    """3D 演出（貓的迷因＋場景彩蛋）：把這一幀的狀態餵給 tracker，回傳要放進 scene_state 的 dict。
+    跟 session_meme 一樣在 s.lock 裡面呼叫；語氣標籤只有遊戲模式才算。"""
+    g = s.game
+    mood = getattr(s, "mood", None) if getattr(s, "gameplay", False) else None
+    cur = getattr(s, "current", None)
+    return tracker.update(uid=g.uid, turn=getattr(s, "n_commands", 0), pos=g.pos,
+                          tags=tuple(getattr(mood, "turn_tags", None) or ()), emotion=getattr(s, "emotion", None),
+                          events=cur.get("events", ()) if cur else (), over=g.failed or "", cleared=g.cleared,
+                          roaches=sum(1 for o in g.objects.values() if o == "roach"), thinking=bool(thinking),
+                          level=g.level_id)
 
 
 def cover_html():
@@ -691,6 +704,7 @@ class WidgetGame:
         self.events = deque(maxlen=8)
         self.future, self.future_info = None, None
         self.dirty = True
+        self.cat_memes = CatMemeTracker()           # 3D 演出（貓迷因、後室、brainrot）的跨回合狀態
         self._busy_ui = False
         self._filling = False
         self.closed = False
@@ -1121,7 +1135,7 @@ class WidgetGame:
         with s.lock:
             mood = s.mood.name if s.gameplay and s.mode == "silly" else None
             board = scene_html(s.game, mood=mood, emotion=s.emotion, thinking=thinking, tick=self.tick_s,
-                               meme=session_meme(s, thinking))
+                               meme=session_meme(s, thinking), acts=session_acts(s, self.cat_memes, thinking))
             values = {
                 "board": board,
                 "side": side_html(s, self.events),
