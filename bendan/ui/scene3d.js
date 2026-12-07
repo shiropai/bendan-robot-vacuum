@@ -168,12 +168,6 @@
     },
     banana_cat: function (a) { [0, 1.5].forEach(function (d) { voice(a, 'sawtooth', [[0, 520], [0.3, 660], [1.2, 360]], [[0, [730, 1100]], [1.2, [700, 1000]]], 1.25, 0.8, d, [6, 18]); }); },
     scream_cat: function (a) { voice(a, 'sawtooth', [[0, 1000], [0.15, 1500], [0.8, 950]], [[0, [900, 2600]], [0.8, [800, 2400]]], 0.8, 0.5, 0, [22, 220]); hiss(a, 3000, 1.2, 0.7, 0.07); },
-    xp_shutdown: function (a) {                               // 柔和的四音下行和弦＋晚一點的小聲回音（假殘響）
-      [784, 659, 523, 392].forEach(function (f, i) {
-        var d = i * 0.32;
-        note(a, 'sine', f, 1.4, 0.15, d, { att: 0.03 }); note(a, 'triangle', f / 2, 1.2, 0.06, d, { att: 0.03 }); note(a, 'sine', f, 1.0, 0.045, d + 0.24, { att: 0.03 });
-      });
-    },
     backrooms: function (a) {                                 // 日光燈：60 Hz＋120 Hz 嗡嗡聲＋燈管閃的滋滋聲
       note(a, 'sine', 60, 4.0, 0.16, 0, { att: 0.3, hold: true }); note(a, 'sawtooth', 120, 4.0, 0.05, 0, { att: 0.3, lp: 420, hold: true });
       for (var i = 0; i < 14; i++) hiss(a, 2500 + Math.random() * 2500, 3, 0.02 + Math.random() * 0.03, 0.12, Math.random() * 3.8);
@@ -898,8 +892,7 @@
     // 狀態裡的 robot.acts＝[[id, seq], ...]：只演 seq 比上次看到的大的（剛打開畫面時不補演舊的）。
     var CAT_ACTS = { clap: 2.2, oiia: 2.2, huh: 1.6, sad_violin: 4.2, maxwell: 3.8, banana_cat: 3.2, scream_cat: 1.1 };   // 秒
     var TUNG_IDLE_MS = 20000;                 // 🌙 夜間（或暗的關卡）＋笨笨 20 秒沒動 → Tung Tung Tung Sahur（memes.TUNG_IDLE_S）
-    var EXPOSURE = renderer.toneMappingExposure;
-    var actSeq = null, actTurn = null, actLog = [], BRM = null, XP = null, live = {}, idleSince = performance.now();
+    var actSeq = null, actTurn = null, actLog = [], BRM = null, live = {}, idleSince = performance.now();
     var AX = new THREE.Vector3(1, 0, 0), AZ = new THREE.Vector3(0, 0, 1);
     var q1 = new THREE.Quaternion(), q2 = new THREE.Quaternion(), q3 = new THREE.Quaternion(), v1 = new THREE.Vector3();
     function allCats() { return pets.cat.concat(riderCat ? [riderCat] : []); }
@@ -1142,16 +1135,13 @@
       lamps.forEach(function (l) { if (l.userData.light) l.userData.light.intensity *= BRM.f; });
     }
     function endBackrooms() { if (!BRM) return; hemi.color.copy(BRM.hc); hemi.groundColor.copy(BRM.hg); sun.color.copy(BRM.sc); BRM = null; applyLighting(); }
-    // XP 關機：2.5 秒把整個畫面調暗（曝光），換關／重來（newGame）才恢復
-    function startXP() { XP = { t0: performance.now() }; addTween(2.6, function () {}); return true; }
-    function stepXP(now) { if (XP) renderer.toneMappingExposure = EXPOSURE * (1 - 0.95 * ease(Math.min(1, (now - XP.t0) / 2500))); }
     function resetActs() {
       allCats().forEach(endCatAct); Object.keys(live).forEach(despawn); endBackrooms();
-      XP = null; renderer.toneMappingExposure = EXPOSURE; idleSince = performance.now();
+      idleSince = performance.now();
     }
 
     function playAct(id) {
-      var ok = CAT_ACTS[id] ? catAct(id) : id === 'backrooms' ? startBackrooms() : id === 'xp_shutdown' ? startXP() :
+      var ok = CAT_ACTS[id] ? catAct(id) : id === 'backrooms' ? startBackrooms() :
                SCENE_CHARS[id] ? SCENE_CHARS[id]() : false;
       if (!ok) return false;
       sfx('act_' + id);
@@ -2079,7 +2069,7 @@
         });
       });
       if (riderCat) { stepPet(riderCat, dt, now); if (riderCat.hop) { riderCat.hop = Math.max(0, riderCat.hop - dt * 2.5); riderCat.g.position.y = 0.16 + Math.sin(riderCat.hop * Math.PI) * 0.3; } }
-      stepChars(now, dt); stepBackrooms(now); stepXP(now); checkTung(now);
+      stepChars(now, dt); stepBackrooms(now); checkTung(now);
       Object.keys(dynObjs).forEach(function (k3) { var o = dynObjs[k3]; if (o.userData.anim) o.userData.anim(T); });
       fans.forEach(function (f) { f.rotation.y += dt * (dark ? 0 : 4); });
       if (motes) {                                      // 空氣中慢慢飄的灰塵微粒（只在房間裡的相機看得到）

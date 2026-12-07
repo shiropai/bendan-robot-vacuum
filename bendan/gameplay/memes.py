@@ -45,13 +45,12 @@
 | 優先 | id | 演出 | 觸發 |
 |---|---|---|---|
 | 1 | oiia | OIIA 轉圈貓：原地加速轉圈＋「oo-ii-aa」 | `over == "exploded"` 或事件 `exploded` |
-| 2 | xp_shutdown | XP 關機聲：四音下行和弦，畫面 2.5 秒變暗（換關／重來才恢復） | `over == "out_of_battery"` 或事件 `out_of_battery` |
-| 3 | sad_violin | 悲傷小提琴：貓坐下看笨笨＋慢板下行旋律 | 其他失敗（time_up、owner_faint…） |
-| 4 | maxwell | Maxwell 跳舞貓：上下彈＋左右扭＋輕快旋律 | 過關（game.cleared） |
-| 5 | banana_cat | 香蕉貓哭：低頭＋掉眼淚＋「哇～」 | 連續 `BANANA_STREAK`（3）句都被罵（語氣標籤「罵人」） |
-| 6 | scream_cat | 尖叫貓：嚇得跳起來＋尖叫 | 小強出現（場上蟑螂數變多，追蹤器判斷） |
-| 7 | huh | Huh 貓：歪頭＋「蛤？」 | 被罵（「罵人」或 emotion「害怕」）或事件 `collision` |
-| 8 | clap | 黑貓拍手：站起來拍手 4～6 下 | 事件 `docked`、`charged` |
+| 2 | sad_violin | 悲傷小提琴：貓坐下看笨笨＋慢板下行旋律 | 其他失敗（time_up、out_of_battery、owner_faint…） |
+| 3 | maxwell | Maxwell 跳舞貓：上下彈＋左右扭＋輕快旋律 | 過關（game.cleared） |
+| 4 | banana_cat | 香蕉貓哭：低頭＋掉眼淚＋「哇～」 | 連續 `BANANA_STREAK`（3）句都被罵（語氣標籤「罵人」） |
+| 5 | scream_cat | 尖叫貓：嚇得跳起來＋尖叫 | 小強出現（場上蟑螂數變多，追蹤器判斷） |
+| 6 | huh | Huh 貓：歪頭＋「蛤？」 | 被罵（「罵人」或 emotion「害怕」）或事件 `collision` |
+| 7 | clap | 黑貓拍手：站起來拍手 4～6 下 | 事件 `docked`、`charged` |
 
 可以跟貓同時發生的場景演出（`scene_extras` ＋ `CatMemeTracker`）：
 
@@ -79,7 +78,7 @@
 | 5 | 狗狗的驚喜 | sad_violin |
 | 6 | 派對後的早晨 | banana_cat、cappuccina |
 | 7 | 婆婆十分鐘後到 | tralalero |
-| 8 | 叛逆期 | xp_shutdown |
+| 8 | 叛逆期 | （沒有新的） |
 | 9 | 記憶體不足 | backrooms |
 | 10 | 颱風夜停電 | tung_sahur |
 | 11 | 除夕大掃除 | bombardiro（全部） |
@@ -210,7 +209,6 @@ def meme_path(meme_id):
 # ---------- 3D 演出（說明見模組開頭的第二張表）----------
 CAT_MEMES = {
     "oiia": "OIIA 轉圈貓",
-    "xp_shutdown": "Windows XP 關機聲",
     "sad_violin": "悲傷小提琴",
     "maxwell": "Maxwell 跳舞貓",
     "banana_cat": "香蕉貓哭",
@@ -227,7 +225,7 @@ SCENE_ACTS = {
     "tung_sahur": "Tung Tung Tung Sahur（只在前端觸發）",
 }
 CLAP_EVENTS = frozenset({"docked", "charged"})
-QUIET_FAILS = frozenset({"exploded", "out_of_battery"})      # 有自己的演出，不算「悲傷小提琴」
+QUIET_FAILS = frozenset({"exploded"})                         # 有自己的演出，不算「悲傷小提琴」
 BANANA_STREAK = 3
 BACKROOMS_TURNS, BACKROOMS_SPAN = 6, 2
 TRALALERO_TURNS, TRALALERO_HITS = 4, 3
@@ -250,7 +248,6 @@ def pick_cat_meme(*, over="", events=(), tags=(), emotion=None, cleared=False, s
     scolded = SCOLD_TAG in all_tags or emotion == "害怕"
     matched = {
         "oiia": over == "exploded" or "exploded" in types,
-        "xp_shutdown": over == "out_of_battery" or "out_of_battery" in types,
         "sad_violin": bool(over) and over not in QUIET_FAILS and over != "clear",
         "maxwell": bool(cleared),
         "banana_cat": SCOLD_TAG in all_tags and scold_streak >= BANANA_STREAK,
@@ -284,7 +281,7 @@ MEME_UNLOCKS = (
     (5, ("sad_violin",)),
     (6, ("banana_cat", "cappuccina")),
     (7, ("tralalero",)),
-    (8, ("xp_shutdown",)),
+    (8, ()),
     (9, ("backrooms",)),
     (10, ("tung_sahur",)),
     (11, ("bombardiro",)),

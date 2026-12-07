@@ -29,7 +29,7 @@ def test_nothing_happening_is_none():
 def test_each_trigger():
     assert pick_cat_meme(over="exploded") == "oiia"
     assert pick_cat_meme(events=["exploded"]) == "oiia"
-    assert pick_cat_meme(over="out_of_battery") == "xp_shutdown"
+    assert pick_cat_meme(over="out_of_battery") == "sad_violin"
     assert pick_cat_meme(over="time_up") == "sad_violin"
     assert pick_cat_meme(over="owner_faint") == "sad_violin"
     assert pick_cat_meme(cleared=True) == "maxwell"
@@ -44,9 +44,8 @@ def test_each_trigger():
 
 
 def test_priority_order():
-    assert CAT_ORDER == ("oiia", "xp_shutdown", "sad_violin", "maxwell", "banana_cat", "scream_cat", "huh", "clap")
+    assert CAT_ORDER == ("oiia", "sad_violin", "maxwell", "banana_cat", "scream_cat", "huh", "clap")
     assert pick_cat_meme(over="exploded", tags=["罵人"], events=["docked"]) == "oiia"
-    assert pick_cat_meme(over="out_of_battery", events=["out_of_battery", "collision"]) == "xp_shutdown"
     assert pick_cat_meme(cleared=True, events=["docked"], tags=["罵人"], scold_streak=5) == "maxwell"
     assert pick_cat_meme(tags=["罵人"], scold_streak=3, roach_appeared=True, events=["collision"]) == "banana_cat"
     assert pick_cat_meme(emotion="害怕", scold_streak=3) == "huh"           # 香蕉貓只看「罵人」標籤
@@ -317,13 +316,9 @@ def test_render_scene_acts_spawn_and_clean_up(page3d):
     pg.wait_for_timeout(4600)
     cm = _cm(pg)
     assert cm["chars"] == [] and not cm["backrooms"] and cm["hemi"] == hemi0
-    # XP 關機：畫面變暗；換一局（gid 變了）才恢复
-    _push(pg, g, {"acts": [["xp_shutdown", seq + 5]], "turn": 101})
-    pg.wait_for_timeout(2800)
-    assert _cm(pg)["exposure"] < 0.2
+    # 換一局（gid 變了）
     g2 = Game(1)
     _push(pg, g2, {"acts": [], "turn": 0})
-    assert _cm(pg)["exposure"] > 1
     # Tung Tung Tung Sahur：手動觸發，下一句指令就退場
     assert pg.evaluate("() => document.querySelector('.bendan-game').__bendan3d.playAct('tung_sahur')")
     assert "tung_sahur" in _cm(pg)["chars"]
