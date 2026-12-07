@@ -325,6 +325,7 @@
           g.traverse(function (o) { if (o.isMesh) bucket(o.material).list.push([o.geometry, o.matrixWorld.clone(), o.userData.col, true]); });
         },
         build: function (parent, cast) {
+          var made = [];
           B.forEach(function (b) {
             var pos = [], nor = [], uv = [], col = [], n = 0, vc = !!b.mat.vertexColors, c3 = new THREE.Color();
             b.list.forEach(function (it) {
@@ -340,9 +341,9 @@
             geo.setAttribute('position', new THREE.BufferAttribute(cat(pos, 3), 3)); geo.setAttribute('normal', new THREE.BufferAttribute(cat(nor, 3), 3));
             geo.setAttribute('uv', new THREE.BufferAttribute(cat(uv, 2), 2)); if (vc) geo.setAttribute('color', new THREE.BufferAttribute(cat(col, 3), 3));
             geo.computeBoundingSphere();
-            var m = new THREE.Mesh(geo, b.mat); m.castShadow = !!cast; m.receiveShadow = true; parent.add(m);
+            var m = new THREE.Mesh(geo, b.mat); m.castShadow = !!cast; m.receiveShadow = true; parent.add(m); made.push(m);
           });
-          B = [];
+          B = []; return made;
         }
       };
     }
@@ -674,6 +675,7 @@
       part(new THREE.BoxGeometry(0.05, 0.004, 0.026), -0.07, 0.019, -0.28), part(new THREE.BoxGeometry(0.05, 0.004, 0.026), 0.07, 0.019, -0.28)                 // 底下的充電接點
     ]), M('#c9ced6', 0.25, { metalness: 0.9 })); metalBits.castShadow = false; body.add(metalBits); robotFine.push(metalBits);
     // 狀態燈：會「呼吸」（loop 裡慢慢變亮變暗）
+    var LED_GREEN = new THREE.Color('#22c55e'), LED_AMBER = new THREE.Color('#f59e0b'), LED_RED = new THREE.Color('#ef4444');
     var ledMat = new THREE.MeshStandardMaterial({ color: '#22c55e', emissive: '#22c55e', emissiveIntensity: 1 });
     var statusLed = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.006, 12), ledMat); statusLed.position.set(0, 0.164, -0.25); body.add(statusLed); robotFine.push(statusLed);
     // 底部的發光燈條（只是自發光材質，不是真的燈）＋地上淡淡的光暈貼圖
@@ -950,7 +952,7 @@
         var g = placeFurniture(f); if (!g) return;
         g.traverse(function (o) { if (o.isMesh) o.castShadow = Q.furnShadow; });       // 中／低畫質：家具不投影（地上已經有接地陰影）
         staticGroup.add(g); furnGroups.push(g);
-        if (fine) furnProps(g, pb);
+        if (fine) furnProps(g);
       });
       // 細節烘焙成幾個大 mesh：牆上的（跟著牆一起剖面）、天花板燈具、家具上的小物（「高」畫質才投影）
       var shafts = fine ? buildShafts(wins) : [];
@@ -987,7 +989,7 @@
     }
     var BOOK_COLS = ['#8c2f39', '#2f5d8c', '#e0c068', '#3c6e47', '#6b4c9a', '#d9d4c5', '#b5651d'];
     // 家具上的小物：在家具自己的座標裡擺（+z＝正面、y＝桌面高度），最後乘上家具的矩陣合併
-    function furnProps(g, pb) {
+    function furnProps(g) {
       var t = g.userData.top; if (!t) return;
       var r = rnd(t.seed + 5), h = t.h, W = t.w, Dp = t.d, holder = new THREE.Group(); g.add(holder);
       function piece(geo, col, px, py, pz, sx, sy, sz, ry, rx) {
@@ -1029,9 +1031,11 @@
         case 'washer': bottle(-W * 0.2, 0, '#2f5d8c'); break;
         case 'bathcab': bottle(-W * 0.3, fz, '#e5989b'); break;
       }
-      g.updateMatrixWorld(true);                              // 家具剛放好，世界矩陣還沒算
-      if (holder.children.length) pb.group(holder);
+      // 小物合併成一個 mesh，掛在家具自己的 inner 底下：家具擋到鏡頭變透明、地震搖晃時小物會跟著（材質每件家具一份，淡出才不會互相影響）
       g.remove(holder);
+      if (!holder.children.length) return;
+      var root = new THREE.Group(), bk = Baker(); root.add(holder); bk.group(root);
+      bk.build(g.children[0], Q.furnShadow).forEach(function (m) { m.material = propMat.clone(); });
     }
     // 地毯：長方形的兩端加流蘇、圓形的加一圈深色收邊
     function rugEdge(rug, round, bk) {
@@ -1535,15 +1539,18 @@
       var B = THREE_BASE + '/examples/jsm/postprocessing/';
       Promise.all(['EffectComposer', 'RenderPass', 'UnrealBloomPass', 'OutputPass', 'ShaderPass'].map(function (n) { return import(B + n + '.js/+esm'); }))
         .then(function (m) {
+          // 泛光要 HDR（亮度超過 1）：需要 WebGL2 而且能畫到半浮點貼圖；不支援就直接用一般畫面
+          var caps = renderer.capabilities, ext = renderer.extensions;
+          if (!caps.isWebGL2 || !(ext.has('EXT_color_buffer_half_float') || ext.has('EXT_color_buffer_float'))) { fx = false; console.warn('這台電腦的 WebGL 不支援後製需要的半浮點畫布，改用一般畫面'); return; }
           var w = Math.max(1, cvs.width), h = Math.max(1, cvs.height);
-          var rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4 });   // 多重取樣：後製時也有反鋸齒
+          var rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: Math.min(4, caps.maxSamples || 0) });   // 多重取樣：後製時也有反鋸齒
           var comp = new m[0].EffectComposer(renderer, rt); comp.setPixelRatio(1);
           comp.addPass(new m[1].RenderPass(scene, camera));
           var bloom = new m[2].UnrealBloomPass(new THREE.Vector2(w, h), 0.5, 0.2, 3.0); comp.addPass(bloom);
           bloom.compositeMaterial.uniforms.bloomFactors.value = [1.0, 0.55, 0.22, 0.07, 0.02];   // 光暈集中在亮點附近，不要整台笨笨都罩一層藍
           comp.addPass(new m[3].OutputPass());
           var fin = new m[4].ShaderPass(FINAL_SHADER); comp.addPass(fin);
-          fx = { comp: comp, bloom: bloom, fin: fin, w: w, h: h };
+          fx = { comp: comp, bloom: bloom, fin: fin, w: w, h: h, checked: false };
           lastActive = performance.now();
         })
         .catch(function (e) { fx = false; console.warn('後製效果載入失敗，改用一般畫面：' + e.message); })
@@ -1555,7 +1562,14 @@
       var g = on ? 4 : 1; if (g === GB) return; GB = g;
       lampOn.color.copy(LAMP_C).multiplyScalar(on ? 4 : 1); glowMat.color.copy(GLOW_C);
     }
+    function disposeFx() {                 // 降到低畫質：把後製的畫布、泛光的貼圖都還給 GPU；回到中／高時再建一次
+      if (!fx) return;
+      fx.comp.passes.forEach(function (ps) { if (ps.dispose) ps.dispose(); });
+      fx.comp.dispose ? fx.comp.dispose() : (fx.comp.renderTarget1.dispose(), fx.comp.renderTarget2.dispose());
+      fx = null;
+    }
     function renderFrame(T, dt) {
+      if (quality === 'low' && fx) disposeFx();
       glowBoost(!!fx && quality !== 'low');
       if (quality === 'low' || fx === false) { renderer.render(scene, camera); return; }
       if (!fx) { loadFx(); renderer.render(scene, camera); return; }
@@ -1563,6 +1577,12 @@
       var cc = cam === 'cctv', dim = dark || night;
       fx.bloom.strength = dim ? 0.75 : 0.5; fx.bloom.threshold = 3.0;
       fx.fin.uniforms.uTime.value = T; fx.fin.uniforms.uVig.value = cc ? 0.7 : dim ? 0.5 : 0.32; fx.fin.uniforms.uGrain.value = cc ? 0.075 : 0.03;
+      if (!fx.checked) {                    // 第一張後製畫面：有 GL 錯誤（畫布建不起來之類）就放棄後製、改回一般畫面
+        var gl = renderer.getContext(); while (gl.getError() !== gl.NO_ERROR) { /* 先清掉之前留下的錯誤 */ }
+        fx.comp.render(dt); fx.checked = true;
+        if (gl.getError() !== gl.NO_ERROR) { console.warn('後製畫面出錯，改用一般畫面'); disposeFx(); fx = false; glowBoost(false); renderer.render(scene, camera); }
+        return;
+      }
       fx.comp.render(dt);
     }
     var clock = new THREE.Clock(), fwd = new THREE.Vector3(), tmp = new THREE.Vector3(), pivot = new THREE.Vector3(), lastSmoke = 0, lastSpark = 0, lastFlame = 0, lastCrack = 0, lastAlarm = 0,
@@ -1639,7 +1659,7 @@
       hum(vac && busy && !wrecked);
       // 狀態燈慢慢呼吸（受損時變紅、閃得比較快）、底部燈條和地上的光暈跟著一起；夜間／停電時光暈比較明顯
       var breath = 0.5 + 0.5 * Math.sin(T * (dmg ? 5 : 2.2));
-      ledMat.emissive.set(dmg >= 3 ? '#ef4444' : dmg ? '#f59e0b' : '#22c55e'); ledMat.emissiveIntensity = wrecked ? 0 : (0.4 + 2.2 * breath) * GB;
+      ledMat.emissive.copy(dmg >= 3 ? LED_RED : dmg ? LED_AMBER : LED_GREEN); ledMat.emissiveIntensity = wrecked ? 0 : (0.4 + 2.2 * breath) * GB;
       glowMat.opacity = wrecked ? 0.15 : 0.55 + 0.4 * breath; glowMat.color.copy(GLOW_C).multiplyScalar(GB > 1 ? GB * 1.2 : 1);
       floorGlow.visible = fine && !wrecked; floorGlowMat.opacity = (dark || night ? 0.5 : 0.16) * (0.6 + 0.4 * breath);
       // 受損 5 級：1 冒煙 → 2 噴火花 → 3 濃煙＋燈號亂閃 → 4 起火 → 5 過熱紅光＋警報＋抖動；殘骸一直冒黑煙
