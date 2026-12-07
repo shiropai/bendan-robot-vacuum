@@ -12,7 +12,8 @@ from collections import Counter
 
 from ..world.constants import INTERRUPT_EVENTS
 
-PENALTY = {"entered_forbidden": -100, "smeared": -80, "sucked_cat": -50, "sucked_dog": -40, "damaged": -60}
+PENALTY = {"entered_forbidden": -100, "smeared": -80, "sucked_cat": -50, "sucked_dog": -40, "damaged": -60,
+           "exploded": -100}
 DEFAULT_PENALTY = -30
 BONUS = {"caught_roach": ("抓小強", 150), "cat_ride": ("貓咪計程車", 50), "toolbox": ("維修包", 50),
          "coin": ("撿到零錢", 50)}   # v8

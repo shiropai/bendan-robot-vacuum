@@ -43,8 +43,15 @@ def scene_static(game):
     }
 
 
-def scene_dynamic(game, mood=None, emotion=None, thinking=False, tick=0.25):
-    """每次重畫都會變的部分（小）：灰塵、物件、笨笨、特效、結束了沒。"""
+def scene_dynamic(game, mood=None, emotion=None, thinking=False, tick=0.25, meme=None, acts=None):
+    """每次重畫都會變的部分（小）：灰塵、物件、笨笨、特效、結束了沒。
+
+    meme：笨笨頭上要飄的迷因圖 id（`bendan.gameplay.memes.pick_meme` 的結果），None＝不顯示。
+    圖本身在素材包（.bd-assets 的 "memes"）裡只送一次，這裡只送 id。
+    acts：3D 演出（`bendan.gameplay.memes.CatMemeTracker.update` 的結果）
+    `{"acts": [[id, seq], ...], "turn": n, "allow": [...], "tung": bool}`；前端只演 seq 比上次大的。
+    acts_ok／tung 給前端自己判斷的 Tung Tung Tung Sahur 用（已解鎖、這一句骰中）。None＝沒有演出。
+    """
     vis = game.visible
     return {
         "skey": static_key(game),
@@ -56,16 +63,18 @@ def scene_dynamic(game, mood=None, emotion=None, thinking=False, tick=0.25):
                   "lid": lid_color(mood, emotion), "emotion": EMOTION_ICON.get(emotion, ""),
                   "thinking": bool(thinking), "low": game.has_battery and game.battery_pct < 25,
                   "driving": game.driving, "vac": game.vacuum,
-                  "dmg": game.damage, "rider": "cat" if game.rider else None},
+                  "dmg": game.damage, "rider": "cat" if game.rider else None, "meme": meme or None,
+                  "acts": [list(a) for a in (acts or {}).get("acts", ())], "turn": (acts or {}).get("turn", 0),
+                  "acts_ok": list((acts or {}).get("allow", ())), "tung": bool((acts or {}).get("tung"))},
         "tick": tick,                    # 前端用來算等速移動的速度（每個 tick 走一格）
         "over": "clear" if game.cleared else (game.failed or ""),
         "dark": bool(game.dark),
     }
 
 
-def scene_state(game, mood=None, emotion=None, thinking=False, tick=0.25):
+def scene_state(game, mood=None, emotion=None, thinking=False, tick=0.25, meme=None, acts=None):
     """完整的一份（靜態＋動態合起來）：座標都是格子 (x, y)，y 向下＝南。測試、除錯用。"""
-    return {**scene_static(game), **scene_dynamic(game, mood, emotion, thinking, tick)}
+    return {**scene_static(game), **scene_dynamic(game, mood, emotion, thinking, tick, meme, acts)}
 
 
 def _script(cls, obj):

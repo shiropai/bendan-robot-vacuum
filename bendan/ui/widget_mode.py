@@ -25,6 +25,8 @@ v10 版面（參考市面上的遊戲：3D 畫面佔滿整個視窗，其他東�
   所以沒辦法另開一個網頁伺服器；這是不用裝東西就能做到「獨立遊戲視窗」的方法。視窗被擋時也可以按「在這裡玩」。
 - 畫面上的 HTML 按鈕（data-act）透過一個隱藏的文字框把動作傳回 Python（`_on_act`），不用每個按鈕都做成 widget。
 - 鍵盤：Enter 送出（中文輸入法選字時不會誤送）、Esc＝停！（選單開著時是關選單）、↑／↓ 叫出之前講過的指令。
+  不在輸入框打字時：F＝全螢幕、H＝隱藏／顯示介面（只剩 3D 畫面，方便錄影）、N＝🌙 夜間（純畫面效果，不影響遊戲）。
+  JS 介面在 `root.__bendanUI`（`hideUI(bool)`、`isUIHidden()`、`fullscreen()`、`isFullscreenLayout()`）。
 - 下指令：課程 JupyterHub 是 http，瀏覽器不給麥克風，所以用**電腦內建聽寫**（Mac 按兩下 fn、Windows 按 Win+H）
   對著輸入列講話（見 `docs/voice_input.md`）。在自己電腦上（localhost）🎤 可以用：
   - 有 Whisper（`bendan.voice`）：**按住 🎤 講話、放開送出**（只點一下＝開始錄，再點一下結束）。
@@ -45,6 +47,7 @@ from pathlib import Path
 
 from .. import llm
 from ..evaluation import testmode
+from ..gameplay.memes import CatMemeTracker, pick_meme
 from ..gameplay.progress import Progress
 from ..gameplay.scoring import stars_text
 from ..render import dialog_html, log_html, result_card_html, status_chips_html
@@ -60,6 +63,37 @@ LEVEL_CMD_RE = re.compile(r"^\s*/(levels?|next|unlock)\b", re.I)    # 遊戲中�
 WIDGET_HELP = re.sub(r"<b>斜線指令</b>.*?<br>", "", HELP, count=1, flags=re.S)
 
 VERSION = "v10.0"
+
+
+def _tone_tags(s):
+    """這一句指令的語氣標籤（罵人、道歉…）。v10 拿掉了心情（mood）系統，標籤改從 session.last_tone 拿；只有遊戲模式才算。"""
+    if not getattr(s, "gameplay", False):
+        return ()
+    return tuple(getattr(getattr(s, "last_tone", None), "tags", None) or ())
+
+
+def session_meme(s, thinking=False):
+    """笨笨頭上要飄哪張迷因圖（id 或 None）。_render 會在 s.lock 裡面呼叫它，拿到一致的快照。
+
+    語氣標籤（罵人…）只有遊戲模式才算（非遊戲模式不該用）。
+    """
+    g = s.game
+    cur = getattr(s, "current", None)
+    return pick_meme(emotion=getattr(s, "emotion", None), tags=_tone_tags(s),
+                     thinking=bool(thinking), damaged=g.damage > 0, over=g.failed or "",
+                     events=cur.get("events", ()) if cur else (), turn=getattr(s, "n_commands", 0))
+
+
+def session_acts(s, tracker, thinking=False):
+    """3D 演出（貓的迷因＋場景彩蛋）：把這一幀的狀態餵給 tracker，回傳要放進 scene_state 的 dict。
+    跟 session_meme 一樣在 s.lock 裡面呼叫；語氣標籤只有遊戲模式才算。"""
+    g = s.game
+    cur = getattr(s, "current", None)
+    return tracker.update(uid=g.uid, turn=getattr(s, "n_commands", 0), pos=g.pos,
+                          tags=_tone_tags(s), emotion=getattr(s, "emotion", None),
+                          events=cur.get("events", ()) if cur else (), over=g.failed or "", cleared=g.cleared,
+                          roaches=sum(1 for o in g.objects.values() if o == "roach"), thinking=bool(thinking),
+                          level=g.level_id)
 
 
 def cover_html():
@@ -88,6 +122,9 @@ MENU_ITEMS = (
     ("rec", "<span class='bd-rec-off'>🎬 錄影</span><span class='bd-rec-on'>⏹ 停止錄影</span>",
      "把 3D 畫面（含字幕和音效）錄成影片檔；錄影時每 5 秒自動換機位"),
     ("fullscreen", "⛶ 全螢幕", "再按一次（或 Esc）離開全螢幕"),
+    ("rec-lock", "🔒 錄影鎖定機位", "切換錄影時要不要鎖定目前視角（預設每 5 秒自動換機位）", "bd-lockbtn"),
+    ("night", "🌙 夜間", "夜間燈光，純畫面效果、不影響遊戲（鍵盤 N）"),
+    ("hideui", "🙈 隱藏介面", "只留 3D 畫面，方便錄影（鍵盤 H 再叫回來）"),
     ("quality", "⚙️ 畫質", "自動 → 低（最省）→ 中 → 高（最漂亮）"),
     ("stats", "📈 效能", "顯示 FPS、每張畫面的繪圖次數"),
     ("tts", "🔊 聲音開／關", "笨笨說話和音效"),
@@ -329,6 +366,15 @@ body.bendan-popup-body{margin:0;overflow:hidden!important;background:#0f1d2b!imp
   overflow:auto!important;z-index:9;margin:0!important;background:#fffdf7;border-radius:16px;padding:12px 16px!important;
   box-shadow:0 14px 40px rgba(0,0,0,.45);color:#222}
 .bd-extra-close{float:right}
+/* 🙈 隱藏介面（root 加上 bd-noui）：只剩 3D 畫面，乾淨的畫面方便錄影；提示 toast 不在這些元素裡，所以還看得到 */
+.bd-noui .bd-gamescreen>:not(.bd-3dwrap),.bd-noui .bd-3dhost>:not(canvas){display:none!important}
+.bd-showui{display:none;position:fixed;right:14px;bottom:14px;z-index:2147483001;align-items:center;gap:4px;padding:6px 12px;
+  border-radius:999px;border:1px solid rgba(255,255,255,.35);background:rgba(15,29,43,.72);color:#fff;font-size:13px;font-weight:bold;
+  cursor:pointer;opacity:.55;transition:opacity .15s;backdrop-filter:blur(6px)}
+.bd-showui:hover{opacity:1}
+.bd-noui:not(.bd-noui-silent) .bd-showui{display:inline-flex}
+/* 🌙 夜間、🔒 錄影鎖定機位：開著時選單裡的那一項亮起來 */
+.bd-night .bd-mi[data-act=night],.bd-cam-locked .bd-lockbtn{background:#ffb703;color:#222;font-weight:bold}
 .bd-toast{display:none;position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:10000;width:min(760px,92vw);
   background:#fff3cd;border:1px solid #f0ad4e;border-radius:12px;padding:10px 14px;font-size:13px;line-height:1.7;
   color:#222;box-shadow:0 8px 24px rgba(0,0,0,.18)}
@@ -420,6 +466,7 @@ var tries = 0;
     img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
   }
 
+
   root.addEventListener('keydown', function (e) {
     var i = input();
     if (i && e.target === i) {
@@ -433,9 +480,24 @@ var tries = 0;
     if (e.key === 'Escape') {
       e.preventDefault();
       if (root.classList.contains('bd-menu-open')) { menu(false); return; }
-      clickBtn('bendan-stop');
+      clickBtn('bendan-stop'); return;
     }
+    if (typing(e) || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    var k = (e.key || '').toLowerCase();
+    if (k === 'f') { e.preventDefault(); e.stopPropagation(); fullscreen(); }
+    else if (k === 'h') { e.preventDefault(); e.stopPropagation(); setUIHidden(!isUIHidden(), true); }
+    else if (k === 'n') { e.preventDefault(); e.stopPropagation(); toggleNight(); }
   }, true);
+  // 隱藏介面後焦點可能掉回 JupyterLab：在 document 層補聽 H，確保隨時按 H 都叫得回來
+  document.addEventListener('keydown', function (e) {
+    if (!root.isConnected || !isUIHidden()) return;
+    if (root.contains(e.target) || typing(e) || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if ((e.key || '').toLowerCase() === 'h') { e.preventDefault(); e.stopPropagation(); setUIHidden(false, true); }
+  }, true);
+  function typing(e) {                                  // 正在輸入框打字時，F／H／N 是字不是快捷鍵
+    var t = e.target;
+    return !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+  }
 
   var PY_ACTS = { back: 1, reset: 1, next: 1, home: 1, info: 1, 'close-extra': 1, tts: 1 };
   root.addEventListener('click', function (e) {
@@ -455,6 +517,10 @@ var tries = 0;
     else if (act === 'inline') { root.classList.add('bd-inline'); setTimeout(function () { var i = input(); if (i) i.focus(); }, 200); }
     else if (act === 'dock') dock(false);
     else if (act === 'fullscreen') fullscreen();
+    else if (act === 'hideui') setUIHidden(true, true);
+    else if (act === 'showui') setUIHidden(false, true);
+    else if (act === 'night') toggleNight();
+    else if (act === 'rec-lock') { var b7 = root.__bendan3d; if (b7 && b7.toggleAutoCut) b7.toggleAutoCut(); else toast('🔒 3D 畫面還沒載入好，等一下再按。', 5000); }
     else if (act === 'cam') { var b3 = root.__bendan3d; if (b3 && b3.cycleCam) b3.cycleCam(); }
     else if (act === 'quality') { var b4 = root.__bendan3d; if (b4 && b4.cycleQuality) b4.cycleQuality(); markQuality(); }
     else if (act === 'quality-set') setQuality(a.getAttribute('data-q'));
@@ -518,6 +584,27 @@ var tries = 0;
     if (d.fullscreenElement) { d.exitFullscreen(); return; }
     if (root.requestFullscreen) root.requestFullscreen().catch(function (err) { toast('無法全螢幕：' + err.message); });
   }
+  root.tabIndex = -1;                                   // 點 3D 畫面也會讓遊戲拿到焦點，F／H／N 快捷鍵才收得到
+  root.addEventListener('fullscreenchange', function () {
+    var fs = root.ownerDocument.fullscreenElement === root;
+    if (!fs) root.classList.remove('bd-noui', 'bd-noui-silent');   // 離開全螢幕時把介面叫回來，不會卡在藏起來的狀態
+  });
+  function isUIHidden() { return root.classList.contains('bd-noui'); }
+  function setUIHidden(on, notify) {                    // 🙈 隱藏介面：只剩 3D 畫面（root 的 class bd-noui）
+    var hide = !!on;
+    root.classList.toggle('bd-noui', hide);
+    root.classList.toggle('bd-noui-silent', hide && !notify);
+    if (hide) { try { root.focus({ preventScroll: true }); } catch (e) {} }
+    if (notify && hide) toast('🙈 介面藏起來了，只剩遊戲畫面。按 <kbd>H</kbd> 或點右下角「👁️ 顯示介面」叫回來。', 3500);
+    return isUIHidden();
+  }
+  function toggleNight() {
+    var b3 = root.__bendan3d;
+    if (b3 && b3.toggleNight) b3.toggleNight(); else toast('🌙 3D 畫面還沒載入好，等一下再按。', 5000);
+  }
+  // 給自動化腳本用（錄乾淨的畫面）：hideUI(true／false) 不跳提示；isUIHidden()；fullscreen() 切換真正的全螢幕
+  root.__bendanUI = { hideUI: function (on) { return setUIHidden(on, false); }, isUIHidden: isUIHidden, fullscreen: fullscreen,
+                      isFullscreenLayout: function () { return root.ownerDocument.fullscreenElement === root; } };
   // ---- 🎤 Whisper（Python 端辨識）：按住講話、放開送出；只點一下＝開始錄，再點一下結束 ----
   var recState = null, pressing = false, pressT = 0;
   function micMode() { var b = q('.bd-mic'); return b ? b.getAttribute('data-stt') : ''; }
@@ -727,6 +814,7 @@ def _js_loader():
             + GAME_JS.replace("/*SCENE3D*/", SCENE3D_JS))
     handler = "new Function('el', " + json.dumps(code) + ")(this)"
     return (f"<style>{GAME_CSS}</style><div class='bd-toast'></div>"
+            "<button class='bd-showui' data-act='showui' title='恢復介面（快捷鍵 H）'>👁️ 顯示介面 (H)</button>"
             f"<img src='data:,' alt='' style='display:none' onerror=\"{html.escape(handler, quote=True)}\">")
 
 
@@ -761,6 +849,7 @@ class WidgetGame:
         self.events = deque(maxlen=8)
         self.future, self.future_info = None, None
         self.dirty = True
+        self.cat_memes = CatMemeTracker()           # 3D 演出（貓迷因、後室、brainrot）的跨回合狀態
         self._busy_ui = False
         self._filling = False
         self.closed = False
@@ -1174,6 +1263,7 @@ class WidgetGame:
         self.events.extend(self.session.stop())
         if self.future_info:
             self.future_info["discard"] = True
+        self._close_extra()                    # 開著的成就／說明一起收起來
         self._show_title(True)
         self.dirty = True
 
@@ -1319,7 +1409,8 @@ class WidgetGame:
             if (key := static_key(s.game)) != self._static_key:       # v10：地圖這些沒變就不重送（先送，前端才對得上）
                 self._static_key = key
                 values["board_static"] = scene_static_html(s.game)
-            board = scene_html(s.game, static=False, emotion=s.emotion, thinking=thinking, tick=self.tick_s)
+            board = scene_html(s.game, static=False, emotion=s.emotion, thinking=thinking, tick=self.tick_s,
+                               meme=session_meme(s, thinking), acts=session_acts(s, self.cat_memes, thinking))
             result = result_card_html(s, has_next=self._next_unlocked()) if s.game.over else ""
             values.update({
                 "board": board,
