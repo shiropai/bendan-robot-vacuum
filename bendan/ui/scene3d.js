@@ -172,7 +172,7 @@
     scene.background = new THREE.Color('#cfd9e2');
     scene.fog = new THREE.Fog('#cfd9e2', 18, 48);
     var pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromScene(new L.RoomEnvironment(), 0.04).texture;
+    var envTex = pmrem.fromScene(new L.RoomEnvironment(), 0.04).texture; scene.environment = envTex;
     var camera = new THREE.PerspectiveCamera(62, 1.6, 0.03, 140);
     var hemi = new THREE.HemisphereLight(0xfff6ea, 0x8c7a66, 0.55); scene.add(hemi);
     var sun = new THREE.DirectionalLight(0xfff0d8, 1.3);
@@ -1062,9 +1062,9 @@
         base.push([t[0] + rr(0.5), 0.3 + Math.random() * (WALL_H - 0.5), t[1] + rr(0.5), Math.random() * 6]); cols.push(0.45);
       }
       (shafts || []).forEach(function (sh) {                  // 光束裡：沿著光的方向隨機撒
-        for (var k = 0; k < 26 && base.length < 520; k++) {
+        for (var k = 0; k < 70 && base.length < 900; k++) {
           var u = Math.random(), v = Math.random(), tt = Math.random() * sh.tb, p = sh.at(u, v, tt);
-          base.push([p[0], p[1], p[2], Math.random() * 6]); cols.push(1);
+          base.push([p[0], p[1], p[2], Math.random() * 6]); cols.push(1.6);
         }
       });
       var pos = new Float32Array(base.length * 3), g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -1073,27 +1073,32 @@
         var ca = new Float32Array(base.length * 3), c0 = new THREE.Color('#fff1d6');
         cols.forEach(function (k, i) { ca[i * 3] = c0.r * k; ca[i * 3 + 1] = c0.g * k; ca[i * 3 + 2] = c0.b * k; });
         g.setAttribute('color', new THREE.BufferAttribute(ca, 3));
-        mat = new THREE.PointsMaterial({ map: softTex, size: 0.06, vertexColors: true, transparent: true, opacity: 0.75, depthWrite: false, blending: THREE.AdditiveBlending });
+        mat = new THREE.PointsMaterial({ map: softTex, size: 0.075, vertexColors: true, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending });
       } else mat = new THREE.PointsMaterial({ color: '#fff6dc', size: 0.025, transparent: true, opacity: 0.55, depthWrite: false });
       var pts = new THREE.Points(g, mat); pts.frustumCulled = false;
-      motes = { pts: pts, base: base, pos: pos }; scene.add(pts);
+      motes = { pts: pts, base: base, pos: pos, cols: cols, col: g.attributes.color, c0: new THREE.Color('#fff1d6') }; scene.add(pts);
     }
     // 窗戶光束（假的體積光）：從窗框往房間裡斜斜照到地上的四面稜柱（疊加、不寫深度）＋地上一塊光斑。
     // 方向跟著太陽（sun 在房子中心的 (−5, 16, 4) 方向，光往 (+5, −4) 水平走）。整層合併成兩個 mesh。
     var shaftTex = canvasTex(function (g, W, H) {
-      var r = rnd(77); g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+      var r = rnd(77), ks = [], k0 = 0.7; g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+      for (var i = 0; i < W; i++) { k0 = k0 * 0.6 + (0.3 + 0.7 * r()) * 0.4; ks.push(k0); }          // 一條條的光紋（平滑過的亂數）
       for (var x = 0; x < W; x++) {
-        var k = 0.55 + 0.45 * r(), edge = Math.min(1, Math.min(x, W - 1 - x) / (W * 0.18));
-        for (var y = 0; y < H; y++) { var v = y / H, a = k * edge * Math.pow(1 - v, 1.6) * Math.min(1, v * 12); g.fillStyle = 'rgba(255,255,255,' + a.toFixed(3) + ')'; g.fillRect(x, H - 1 - y, 1, 1); }
-      }
+        var edge = Math.min(1, Math.min(x, W - 1 - x) / (W * 0.2));
+        for (var y = 0; y < H; y++) { var v = y / H, a = ks[x] * edge * (0.28 + 0.72 * Math.pow(v, 1.3)); g.fillStyle = 'rgba(255,255,255,' + a.toFixed(3) + ')'; g.fillRect(x, H - 1 - y, 1, 1); }
+      }   // v＝1 在窗邊最亮，往地上慢慢變淡
     }, 64, null, 64);
     shaftTex.wrapS = shaftTex.wrapT = THREE.ClampToEdgeWrapping;
     var patchTex = canvasTex(function (g, S) {
       var gr = g.createRadialGradient(S / 2, S / 2, S * 0.15, S / 2, S / 2, S * 0.5); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
       g.fillStyle = gr; g.fillRect(0, 0, S, S);
     }, 64);
-    var shaftMat = new THREE.MeshBasicMaterial({ map: shaftTex, color: '#ffe6b8', transparent: true, opacity: 0.085, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
-    var patchMat = new THREE.MeshBasicMaterial({ map: patchTex, color: '#ffe2ad', transparent: true, opacity: 0.14, depthWrite: false, blending: THREE.AdditiveBlending });
+    var shaftMat = new THREE.MeshBasicMaterial({ map: shaftTex, color: '#ffd9a0', transparent: true, opacity: 0.4, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
+    shaftMat.onBeforeCompile = function (sh) {      // 離相機太近的光束淡掉（相機站在光束裡時不會整個畫面糊白）
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying float vCamD;').replace('#include <project_vertex>', '#include <project_vertex>\nvCamD = -mvPosition.z;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vCamD;').replace('#include <opaque_fragment>', 'diffuseColor.a *= smoothstep(0.8, 3.5, vCamD);\n#include <opaque_fragment>');
+    };
+    var patchMat = new THREE.MeshBasicMaterial({ map: patchTex, color: '#ffd9a0', transparent: true, opacity: 0.38, depthWrite: false, blending: THREE.AdditiveBlending });
     var shaftMeshes = [];
     function buildShafts(wins) {
       var beam = Quads(), patch = Quads(), list = [], LX = 5 / Math.hypot(5, 4), LZ = -4 / Math.hypot(5, 4);
@@ -1338,10 +1343,12 @@
     // 燈光：暗的關卡（遊戲規則）或 🌙 夜間（純畫面效果，不影響遊戲）都用同一組暗燈
     function applyLighting() {
       var dk = dark || night;
-      hemi.intensity = dk ? 0.06 : 0.55; sun.intensity = dk ? 0.08 : 1.3; headlight.intensity = dk ? 8 : 0;
+      hemi.intensity = dk ? 0.06 : 0.55; sun.intensity = dk ? 0.08 : 1.3; headlight.intensity = dark ? 8 : night ? 3.5 : 0;
       scene.environmentIntensity = dk ? 0.12 : 0.9;
+      scene.environment = dk ? null : envTex; glassMat.color.set(dk ? '#1b2235' : '#ffffff');   // 窗外也變成夜空          // three r160 還沒有 environmentIntensity：晚上／停電直接拿掉環境光，不然地板還是亮的
       ceilMat.emissiveIntensity = dk ? 0.02 : 0.32;
-      lamps.forEach(function (l) { if (l.userData.light) l.userData.light.intensity = dk ? 0 : 7; l.userData.disc.material = dk ? lampOff : lampOn; });
+      // 停電：燈全關；夜間模式：吸頂燈開著但調暗（暖色），畫面主要靠燈和笨笨的 LED 照亮
+      lamps.forEach(function (l) { if (l.userData.light) l.userData.light.intensity = dark ? 0 : night ? 2.2 : 7; l.userData.disc.material = dark ? lampOff : lampOn; });
     }
     function setNight(on) {
       if (on && dark) { toast('🌙 這一關本來就是暗的，夜間模式不用再開。', 4000); return night; }   // 只擋「打開」；關掉永遠可以
@@ -1511,7 +1518,7 @@
     cvs.addEventListener('pointerleave', function () { drag = null; });
     cvs.addEventListener('wheel', function (e) { if (cam !== 'top') return; e.preventDefault(); dist = Math.max(4, Math.min(40, dist * (1 + e.deltaY * 0.001))); lastActive = performance.now(); }, { passive: false });
 
-    // ---------- 後製（中／高畫質）：泛光（只讓燈、LED、燈條、火光這些超過 1 的亮點發光）、暗角＋底片顆粒；高畫質再加 GTAO 環境光遮蔽 ----------
+    // ---------- 後製（中／高畫質）：泛光（只讓燈、LED、燈條、火光這些超過 1 的亮點發光）、暗角＋底片顆粒。GTAO 試過：物件邊緣會出現雜訊鋸齒，拍影片不能用，所以拿掉 ----------
     // 外掛模組跟 three.js 本體一樣從 CDN 載入，而且要用到才載（低畫質完全不碰，畫法跟以前一模一樣）。載入失敗就退回一般畫面。
     var fx = null, fxLoading = false;
     var FINAL_SHADER = {
@@ -1526,23 +1533,17 @@
     function loadFx() {
       if (fx !== null || fxLoading) return; fxLoading = true;
       var B = THREE_BASE + '/examples/jsm/postprocessing/';
-      Promise.all(['EffectComposer', 'RenderPass', 'UnrealBloomPass', 'OutputPass', 'ShaderPass', 'GTAOPass'].map(function (n) { return import(B + n + '.js/+esm'); }))
+      Promise.all(['EffectComposer', 'RenderPass', 'UnrealBloomPass', 'OutputPass', 'ShaderPass'].map(function (n) { return import(B + n + '.js/+esm'); }))
         .then(function (m) {
           var w = Math.max(1, cvs.width), h = Math.max(1, cvs.height);
           var rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4 });   // 多重取樣：後製時也有反鋸齒
           var comp = new m[0].EffectComposer(renderer, rt); comp.setPixelRatio(1);
           comp.addPass(new m[1].RenderPass(scene, camera));
-          var ao = new m[5].GTAOPass(scene, camera, w, h); ao.enabled = false; comp.addPass(ao);
-          var aoRender = ao.render.bind(ao);         // GTAO 自己會再畫一次法線／深度：半透明的光束、貼花、微粒不能算進去（不然會變成一大片黑影）
-          ao.render = function () {
-            var hid = []; scene.traverse(function (o) { var mt = o.material; if (o.visible && mt && !Array.isArray(mt) && mt.transparent && !mt.depthWrite) { o.visible = false; hid.push(o); } });
-            aoRender.apply(null, arguments); hid.forEach(function (o) { o.visible = true; });
-          };
           var bloom = new m[2].UnrealBloomPass(new THREE.Vector2(w, h), 0.5, 0.2, 3.0); comp.addPass(bloom);
           bloom.compositeMaterial.uniforms.bloomFactors.value = [1.0, 0.55, 0.22, 0.07, 0.02];   // 光暈集中在亮點附近，不要整台笨笨都罩一層藍
           comp.addPass(new m[3].OutputPass());
           var fin = new m[4].ShaderPass(FINAL_SHADER); comp.addPass(fin);
-          fx = { comp: comp, ao: ao, bloom: bloom, fin: fin, w: w, h: h };
+          fx = { comp: comp, bloom: bloom, fin: fin, w: w, h: h };
           lastActive = performance.now();
         })
         .catch(function (e) { fx = false; console.warn('後製效果載入失敗，改用一般畫面：' + e.message); })
@@ -1560,7 +1561,6 @@
       if (!fx) { loadFx(); renderer.render(scene, camera); return; }
       if (fx.w !== cvs.width || fx.h !== cvs.height) { fx.w = cvs.width; fx.h = cvs.height; fx.comp.setSize(fx.w, fx.h); }   // 畫布大小（全螢幕上限、錄影）跟著變
       var cc = cam === 'cctv', dim = dark || night;
-      fx.ao.enabled = quality === 'high' && cam !== 'top';
       fx.bloom.strength = dim ? 0.75 : 0.5; fx.bloom.threshold = 3.0;
       fx.fin.uniforms.uTime.value = T; fx.fin.uniforms.uVig.value = cc ? 0.7 : dim ? 0.5 : 0.32; fx.fin.uniforms.uGrain.value = cc ? 0.075 : 0.03;
       fx.comp.render(dt);
@@ -1701,12 +1701,21 @@
       if (motes) {                                      // 空氣中慢慢飄的灰塵微粒（只在房間裡的相機看得到）
         motes.pts.visible = !dark && cam !== 'top';
         shaftMeshes.forEach(function (m) { m.visible = !dark && !night; });          // 晚上、停電：沒有陽光
+        shaftMat.opacity = cam === 'cctv' ? 0.3 : 0.4;                               // 監視器常裝在窗邊角落，光束太近會糊掉
         if (motes.pts.visible) {
           motes.base.forEach(function (b, i) {
             motes.pos[i * 3] = b[0] + Math.sin(T * 0.21 + b[3]) * 0.25; motes.pos[i * 3 + 1] = b[1] + Math.sin(T * 0.13 + b[3] * 2) * 0.15;
             motes.pos[i * 3 + 2] = b[2] + Math.cos(T * 0.17 + b[3]) * 0.25;
           });
           motes.pts.geometry.attributes.position.needsUpdate = true;
+          if (motes.col) {                              // 光束裡的微粒會一閃一閃（像陽光裡的灰塵）；晚上沒有陽光就跟一般的一樣暗
+            var ca = motes.col.array, sun1 = !night && !dark;
+            motes.cols.forEach(function (k, i) {
+              var kk = !sun1 ? 0.22 : k > 1 ? k * (0.55 + 0.9 * Math.pow(0.5 + 0.5 * Math.sin(T * 2.3 + motes.base[i][3] * 7), 6)) : k;
+              ca[i * 3] = motes.c0.r * kk; ca[i * 3 + 1] = motes.c0.g * kk; ca[i * 3 + 2] = motes.c0.b * kk;
+            });
+            motes.col.needsUpdate = true;
+          }
         }
       }
       // 地震：家具和燈跟著晃
