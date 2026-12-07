@@ -73,6 +73,7 @@
   function sfx(kind) {
     if (!soundOn()) return;
     var a = actx(); if (!a || a.state !== 'running') return;
+    if (kind.indexOf('act_') === 0) { if (ACT_SFX[kind.slice(4)]) ACT_SFX[kind.slice(4)](a); return; }   // 迷因演出
     if (kind === 'bump') { tone(a, 'sine', 140, 45, 0.22, 0.5); hiss(a, 500, 0.7, 0.12, 0.35); }
     else if (kind === 'smoke') { hiss(a, 3500, 0.8, 0.9, 0.18); for (var i = 0; i < 5; i++) hiss(a, 2000 + i * 600, 4, 0.04, 0.25, 0.1 + i * 0.13); }
     else if (kind === 'boom') {                     // 爆炸：爆裂聲＋主爆炸＋胸口那一下＋低頻餘震＋零件掉滿地＋耳鳴
@@ -98,6 +99,89 @@
     else if (kind === 'clear') { [523, 659, 784, 1047, 784, 1047].forEach(function (f, i) { tone(a, 'triangle', f, f, i === 5 ? 0.5 : 0.14, 0.2, i * 0.12); }); }
     else if (kind === 'meow') { tone(a, 'triangle', 650, 950, 0.18, 0.18); tone(a, 'triangle', 950, 560, 0.3, 0.16, 0.18); }
   }
+  // ---------- 🐱 迷因演出的音效：全部用振盪器＋雜訊即時合成，沒有任何音檔；旋律都是自己寫的，不是翻原曲 ----------
+  function voice(a, type, pitch, formants, dur, vol, delay, vib) {   // 有兩個共振峰的「人聲」：pitch／formants＝[[秒, 值], ...]
+    var t = a.currentTime + (delay || 0), o = a.createOscillator(), g = a.createGain();
+    o.type = type; o.frequency.setValueAtTime(pitch[0][1], t);
+    pitch.slice(1).forEach(function (p) { o.frequency.linearRampToValueAtTime(p[1], t + p[0]); });
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + 0.04);
+    g.gain.setValueAtTime(vol, t + Math.max(0.05, dur - 0.1)); g.gain.linearRampToValueAtTime(0.0001, t + dur);
+    g.connect(out(a));
+    [0, 1].forEach(function (i) {
+      var f = a.createBiquadFilter(), fg = a.createGain(); f.type = 'bandpass'; f.Q.value = i ? 9 : 6; fg.gain.value = i ? 0.7 : 1;
+      f.frequency.setValueAtTime(formants[0][1][i], t);
+      formants.slice(1).forEach(function (p) { f.frequency.linearRampToValueAtTime(p[1][i], t + p[0]); });
+      o.connect(f).connect(fg).connect(g);
+    });
+    if (vib) { var l = a.createOscillator(), lg = a.createGain(); l.frequency.value = vib[0]; lg.gain.value = vib[1]; l.connect(lg).connect(o.frequency); l.start(t); l.stop(t + dur + 0.05); }
+    o.start(t); o.stop(t + dur + 0.05);
+  }
+  function note(a, type, f, dur, vol, delay, o) {    // 樂器音：o.att 起音、o.lp 低通、o.vib [速度, 深度]、o.hold 持續音（最後才收）
+    o = o || {};
+    var t = a.currentTime + (delay || 0), osc = a.createOscillator(), g = a.createGain(), last = osc, att = o.att || 0.01;
+    osc.type = type; osc.frequency.setValueAtTime(f, t);
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + att);
+    if (o.hold) { g.gain.setValueAtTime(vol, t + Math.max(att, dur - 0.3)); g.gain.linearRampToValueAtTime(0.0001, t + dur); }
+    else g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    if (o.lp) { var lp = a.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = o.lp; osc.connect(lp); last = lp; }
+    last.connect(g).connect(out(a));
+    if (o.vib) { var l = a.createOscillator(), lg = a.createGain(); l.frequency.value = o.vib[0]; lg.gain.setValueAtTime(0, t); lg.gain.linearRampToValueAtTime(o.vib[1], t + Math.min(0.3, dur / 2)); l.connect(lg).connect(osc.frequency); l.start(t); l.stop(t + dur + 0.05); }
+    osc.start(t); osc.stop(t + dur + 0.05);
+  }
+  var CLAP_AT = [0.55, 0.83, 1.11, 1.39, 1.67];               // 黑貓拍手的時間（秒）：動作和聲音共用
+  var BEAT = 0.227;                                           // Maxwell／芭蕾的八分音符（約 132 BPM）
+  var MAXWELL_NOTES = [523, 659, 784, 659, 587, 523, 587, 659, 523, 659, 784, 880, 784, 659, 587, 523];
+  var ACT_SFX = {
+    clap: function (a) { CLAP_AT.forEach(function (c) { hiss(a, 1400, 0.9, 0.07, 0.6, c); hiss(a, 2600, 1.5, 0.035, 0.35, c); }); },
+    oiia: function (a) {                                      // 「oo-ii-aa」×2：鋸齒波＋共振峰滑音
+      var P = [[0, 300]], F = [[0, [320, 800]]], OO = [320, 800], II = [280, 2250], AA = [750, 1150];
+      [0, 0.95].forEach(function (b) {
+        P.push([b + 0.25, 340], [b + 0.33, 430], [b + 0.58, 470], [b + 0.66, 380], [b + 0.92, 300]);
+        F.push([b + 0.28, OO], [b + 0.33, II], [b + 0.6, II], [b + 0.66, AA], [b + 0.92, AA]);
+      });
+      P.sort(function (x, y) { return x[0] - y[0]; }); F.sort(function (x, y) { return x[0] - y[0]; });
+      voice(a, 'sawtooth', P, F, 1.9, 0.9, 0.05);
+    },
+    huh: function (a) { hiss(a, 1800, 0.8, 0.09, 0.15); voice(a, 'sawtooth', [[0, 170], [0.12, 190], [0.4, 340]], [[0, [640, 1190]], [0.4, [600, 1300]]], 0.42, 0.9, 0.06); },
+    sad_violin: function (a) {                                // 慢板下行（d 小調），鋸齒波＋顫音＋低通＝小提琴感
+      var t = 0;
+      [[440, 0.6], [392, 0.6], [349, 0.6], [330, 0.6], [294, 1.5]].forEach(function (n) {
+        note(a, 'sawtooth', n[0], n[1] + 0.2, 0.1, t, { att: 0.15, lp: 2200, vib: [5.5, n[0] * 0.012], hold: true });
+        note(a, 'sawtooth', n[0] / 2, n[1] + 0.2, 0.04, t, { att: 0.2, lp: 1200, hold: true });
+        t += n[1];
+      });
+    },
+    maxwell: function (a) {
+      MAXWELL_NOTES.forEach(function (f, i) { note(a, 'square', f, BEAT * 0.9, 0.05, i * BEAT, { lp: 3000 }); });
+      for (var i = 0; i < 8; i++) { note(a, 'triangle', i % 2 ? 196 : 131, BEAT * 1.8, 0.16, i * 2 * BEAT); tone(a, 'sine', 130, 42, 0.16, 0.3, i * 2 * BEAT); }
+    },
+    banana_cat: function (a) { [0, 1.5].forEach(function (d) { voice(a, 'sawtooth', [[0, 520], [0.3, 660], [1.2, 360]], [[0, [730, 1100]], [1.2, [700, 1000]]], 1.25, 0.8, d, [6, 18]); }); },
+    scream_cat: function (a) { voice(a, 'sawtooth', [[0, 1000], [0.15, 1500], [0.8, 950]], [[0, [900, 2600]], [0.8, [800, 2400]]], 0.8, 0.5, 0, [22, 220]); hiss(a, 3000, 1.2, 0.7, 0.07); },
+    xp_shutdown: function (a) {                               // 柔和的四音下行和弦＋晚一點的小聲回音（假殘響）
+      [784, 659, 523, 392].forEach(function (f, i) {
+        var d = i * 0.32;
+        note(a, 'sine', f, 1.4, 0.15, d, { att: 0.03 }); note(a, 'triangle', f / 2, 1.2, 0.06, d, { att: 0.03 }); note(a, 'sine', f, 1.0, 0.045, d + 0.24, { att: 0.03 });
+      });
+    },
+    backrooms: function (a) {                                 // 日光燈：60 Hz＋120 Hz 嗡嗡聲＋燈管閃的滋滋聲
+      note(a, 'sine', 60, 4.0, 0.16, 0, { att: 0.3, hold: true }); note(a, 'sawtooth', 120, 4.0, 0.05, 0, { att: 0.3, lp: 420, hold: true });
+      for (var i = 0; i < 14; i++) hiss(a, 2500 + Math.random() * 2500, 3, 0.02 + Math.random() * 0.03, 0.12, Math.random() * 3.8);
+    },
+    tung_sahur: function (a) {                                // 木頭敲擊越敲越快，最後一聲「Sahur」
+      var t = 0.3, gap = 0.6;
+      while (t < 5) { tone(a, 'sine', 190, 110, 0.12, 0.45, t); hiss(a, 900, 4, 0.05, 0.35, t); t += gap; gap = Math.max(0.14, gap * 0.86); }
+      tone(a, 'sine', 90, 50, 0.5, 0.5, t);
+      voice(a, 'sawtooth', [[0, 150], [0.5, 110]], [[0, [700, 1200]], [0.25, [700, 1200]], [0.3, [350, 800]], [0.55, [350, 800]]], 0.55, 0.7, t + 0.1);
+    },
+    tralalero: function (a) {
+      [659, 784, 659, 784, 880, 784, 659, 523, 587, 659, 587, 523].forEach(function (f, i) { note(a, 'triangle', f, 0.18, 0.12, i * 0.2); });
+      for (var i = 0; i < 6; i++) tone(a, 'sine', 130, 42, 0.16, 0.3, i * 0.4);
+    },
+    bombardiro: function (a) { note(a, 'sawtooth', 75, 2.2, 0.12, 0, { att: 0.4, lp: 300, hold: true, vib: [18, 6] }); tone(a, 'sine', 2000, 400, 1.2, 0.07, 0.6); },
+    cappuccina: function (a) {                                // 「mi mi mi」音樂盒，跟 Maxwell 同調同速
+      [0.45, 2.3].forEach(function (d) { [1319, 1319, 1568].forEach(function (f, i) { note(a, 'sine', f, 0.35, 0.08, d + i * BEAT); }); });
+    }
+  };
   function hum(on) {                                  // 吸塵模式的馬達聲
     var a = AC;
     if (!a || a.state !== 'running') return;
@@ -396,6 +480,10 @@
       if (!assets.pets[k]) return null;
       return new Promise(function (ok) { gltf.parse(b64buf(assets.pets[k]), '', function (g) { petSrc[k] = g; ok(); }, function () { ok(); }); });
     }));
+    var brainSrc = {};                 // 義大利 brainrot 角色（有檔案才有；見 assets/3d/LICENSE.md）
+    await Promise.all(Object.keys(assets.brainrot || {}).map(function (k) {
+      return new Promise(function (ok) { gltf.parse(b64buf(assets.brainrot[k]), '', function (g) { brainSrc[k] = g; ok(); }, function () { ok(); }); });
+    }));
     function makePet(kind) {
       var src = petSrc[kind]; if (!src) return null;
       // 有骨架的模型要用「套上骨架後」的外框量大小（Box3.setFromObject 會量錯，貓會被縮到看不見）
@@ -407,7 +495,13 @@
       var s = (kind === 'cat' ? 0.3 : 0.48) * U / Math.max(size.y, 0.001);    // 貓約 30 公分高、狗約 48 公分
       model.scale.setScalar(s); model.position.y = -box.min.y * s;
       model.traverse(function (o) { if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } });
-      var g = new THREE.Group(); g.add(model);
+      // 迷因演出用：pivot 放在後腳附近（站起來、坐下都以後腳為軸）；找出前後腳、頭的骨頭（GLTFLoader 會把 "FrontLeg.L" 的點拿掉）
+      var hz = (box.min.z + (box.max.z - box.min.z) * 0.2) * s, pv = new THREE.Group(), bones = {};
+      pv.position.z = hz; model.position.z = -hz; pv.add(model);
+      model.updateMatrixWorld(true);
+      model.traverse(function (o) { if (o.isBone) bones[o.name.replace(/[.\s_]/g, '')] = o; });
+      function leg(n) { var b = bones[n]; if (!b) return null; var w = model.worldToLocal(b.getWorldPosition(new THREE.Vector3())); return { o: b, side: w.x > 0 ? -1 : 1 }; }
+      var g = new THREE.Group(); g.add(pv);
       var blob = new THREE.Mesh(new THREE.PlaneGeometry(kind === 'cat' ? 0.7 : 1.0, kind === 'cat' ? 1.0 : 1.4), contactMat);
       blob.rotation.x = -Math.PI / 2; blob.position.y = 0.004; g.add(blob);
       var mixer = new THREE.AnimationMixer(model), acts = {};
@@ -415,7 +509,9 @@
       var idle = acts.idle || acts.idle_eating || acts.eating || src.animations[0] && mixer.clipAction(src.animations[0]);
       var walk = acts.walk || acts.gallop || acts.run || idle;
       if (idle) idle.play();
-      return { g: g, mixer: mixer, idle: idle, walk: walk, target: null, kind: kind, hop: 0 };
+      return { g: g, mixer: mixer, idle: idle, walk: walk, target: null, kind: kind, hop: 0, model: model, pivot: pv, hz: hz,
+               h: (kind === 'cat' ? 0.3 : 0.48) * U, head: bones.Head || null, act: null,
+               legs: ['FrontLegL', 'FrontLegR'].map(leg).filter(Boolean), back: ['BackLegL', 'BackLegR'].map(leg).filter(Boolean) };
     }
 
     // ---------- 程式產生的小物件 ----------
@@ -706,6 +802,296 @@
 
     function addTween(dur, fn, done) { tweens.push({ t0: performance.now(), dur: dur * 1000, fn: fn, done: done }); }
     function later(sec, fn) { addTween(sec, function () {}, fn); }
+
+    // ---------- 🐱 迷因演出（貓迷因＋後室＋義大利 brainrot）：Python 的 CatMemeTracker 決定演什麼，這裡只負責演 ----------
+    // 狀態裡的 robot.acts＝[[id, seq], ...]：只演 seq 比上次看到的大的（剛打開畫面時不補演舊的）。
+    var CAT_ACTS = { clap: 2.2, oiia: 2.2, huh: 1.6, sad_violin: 4.2, maxwell: 3.8, banana_cat: 3.2, scream_cat: 1.1 };   // 秒
+    var SUBS = { tung_sahur: 'Tung tung tung tung tung tung tung tung tung Sahur', tralalero: 'Tralalero tralala',
+                 bombardiro: 'Bombardiro Crocodilo', cappuccina: 'Ballerina Cappuccina, mi mi mi' };
+    var TUNG_IDLE_MS = 20000;                 // 🌙 夜間（或暗的關卡）＋笨笨 20 秒沒動 → Tung Tung Tung Sahur（memes.TUNG_IDLE_S）
+    var EXPOSURE = renderer.toneMappingExposure;
+    var actSeq = null, actTurn = null, actLog = [], BRM = null, XP = null, live = {}, idleSince = performance.now();
+    var AX = new THREE.Vector3(1, 0, 0), AZ = new THREE.Vector3(0, 0, 1);
+    var q1 = new THREE.Quaternion(), q2 = new THREE.Quaternion(), q3 = new THREE.Quaternion(), v1 = new THREE.Vector3();
+    function allCats() { return pets.cat.concat(riderCat ? [riderCat] : []); }
+    function inout(t, D, a, b) { return t < a ? ease(t / a) : t > D - b ? ease(Math.max(0, (D - t) / b)) : 1; }
+    // 轉骨頭：axis 是貓模型自己的座標軸（+z 前、+y 上、+x 側邊）。要在 mixer.update 之後做，下一幀更新前 unbend 還原
+    function bend(p, bone, axis, ang) {
+      if (!bone || !ang) return;
+      (p.bent = p.bent || []).push({ o: bone, q: bone.quaternion.clone() });
+      p.model.getWorldQuaternion(q1); bone.parent.getWorldQuaternion(q2);
+      v1.copy(axis).applyQuaternion(q1).applyQuaternion(q2.invert()).normalize();
+      bone.quaternion.premultiply(q3.setFromAxisAngle(v1, ang));
+    }
+    function unbend(p) { if (!p.bent) return; for (var i = p.bent.length - 1; i >= 0; i--) p.bent[i].o.quaternion.copy(p.bent[i].q); p.bent = null; }
+    function stepPet(p, dt, now) { unbend(p); if (p.mixer) p.mixer.update(dt); if (p.act) poseCat(p, now); }
+    function endCatAct(p) {
+      if (!p.act) return;
+      if (/^(oiia|sad_violin|maxwell)$/.test(p.act.kind)) p.g.rotation.y = p.act.baseY;
+      p.pivot.rotation.set(0, 0, 0); p.pivot.position.set(0, 0, p.hz); unbend(p); p.act = null;
+    }
+    function catAct(kind) {
+      var dur = CAT_ACTS[kind], cats = allCats(), now = performance.now();
+      if (!dur || !cats.length) return false;                 // 沒有貓就不演（也不出聲）
+      cats.forEach(function (p) { endCatAct(p); p.act = { kind: kind, t0: now, dur: dur, baseY: p.g.rotation.y, tear: 0 }; });
+      addTween(dur + 0.05, function () {});                    // 演出期間一直重畫（不進閒置省電）
+      return true;
+    }
+    function poseCat(p, now) {
+      var a = p.act, t = (now - a.t0) / 1000, D = a.dur, P = p.pivot, H = p.h, u;
+      if (t >= D) { endCatAct(p); return; }
+      P.rotation.set(0, 0, 0); P.position.set(0, 0, p.hz);
+      if (a.kind === 'clap') {                                 // 黑貓拍手：以後腳為軸站起來，前腳一開一合
+        u = inout(t, D, 0.4, 0.45); P.rotation.x = -1.3 * u;
+        var c = 0; CLAP_AT.forEach(function (tc) { c = Math.max(c, Math.exp(-Math.pow((t - tc) / 0.07, 2))); });
+        p.legs.forEach(function (l) { bend(p, l.o, AX, -0.6 * u); bend(p, l.o, AZ, l.side * u * (-0.35 + 0.8 * c)); });
+      } else if (a.kind === 'oiia') {                          // 原地加速→減速轉 6 圈
+        p.g.rotation.y = a.baseY + Math.PI * 12 * ease(t / D);
+        P.position.y = H * 0.08 * Math.abs(Math.sin(t * 14)) * (1 - t / D);
+      } else if (a.kind === 'huh') {                           // 歪頭 25°＋往前傾
+        u = inout(t, D, 0.18, 0.35); P.rotation.z = 0.44 * u; P.rotation.x = 0.12 * u; bend(p, p.head, AZ, 0.3 * u);
+      } else if (a.kind === 'sad_violin') {                    // 坐下、轉頭看笨笨、低頭
+        u = inout(t, D, 0.5, 0.6);
+        if (!p.rider) {
+          p.g.getWorldPosition(v1);
+          var dy = Math.atan2(robot.position.x - v1.x, robot.position.z - v1.z) - a.baseY;
+          p.g.rotation.y = a.baseY + Math.atan2(Math.sin(dy), Math.cos(dy)) * u;
+        }
+        P.rotation.x = -0.45 * u; bend(p, p.head, AX, 0.35 * u);
+      } else if (a.kind === 'maxwell') {                       // 跟著拍子上下彈、左右扭
+        u = inout(t, D, 0.3, 0.4); var b = t / BEAT;
+        P.position.y = H * 0.12 * u * Math.abs(Math.sin(Math.PI * b / 2));
+        P.rotation.z = 0.2 * u * Math.sin(Math.PI * b / 2); p.g.rotation.y = a.baseY + 0.35 * u * Math.sin(Math.PI * b / 4);
+        bend(p, p.head, AX, 0.25 * u * Math.sin(Math.PI * b));
+      } else if (a.kind === 'banana_cat') {                    // 垂頭喪氣＋眼淚
+        u = inout(t, D, 0.35, 0.5); P.rotation.x = 0.2 * u; bend(p, p.head, AX, 0.7 * u);
+        if (p.head && u > 0.5 && now - a.tear > 110) {
+          a.tear = now; p.head.getWorldPosition(v1);
+          emit({ pos: v1.clone().add(V(rr(0.06), 0, rr(0.06))), vel: V(rr(0.15), 0.1, rr(0.15)), color: '#7cc7ff', size0: 0.045, size1: 0.02, life: 0.7, alpha: 0.9, grav: 3 });
+        }
+      } else if (a.kind === 'scream_cat') {                    // 嚇得跳起來、四腳打直張開
+        u = inout(t, D, 0.08, 0.3);
+        if (t < 0.55) P.position.y = H * 1.1 * Math.sin(Math.PI * t / 0.55);
+        P.rotation.x = -0.15 * u;
+        p.legs.concat(p.back).forEach(function (l) { bend(p, l.o, AZ, -l.side * 0.55 * u); });
+      }
+    }
+
+    // 字幕：掛在相機前面的一塊板子（畫進 3D 畫布，所以錄影、隱藏介面時都看得到）
+    var subCvs = document.createElement('canvas'); subCvs.width = 1024; subCvs.height = 128;
+    var subTex = new THREE.CanvasTexture(subCvs); subTex.colorSpace = THREE.SRGBColorSpace;
+    var subMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.125), new THREE.MeshBasicMaterial({ map: subTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+    subMesh.renderOrder = 999; subMesh.visible = false; subMesh.frustumCulled = false; camera.add(subMesh); scene.add(camera);
+    var subUntil = 0, subText = '';
+    function subtitle(text, sec) {
+      var g = subCvs.getContext('2d'), fs = 64;
+      g.clearRect(0, 0, 1024, 128);
+      do { g.font = 'italic bold ' + fs + 'px sans-serif'; fs -= 4; } while (g.measureText(text).width > 990 && fs > 20);
+      g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+      g.lineWidth = 10; g.strokeStyle = 'rgba(0,0,0,0.85)'; g.strokeText(text, 512, 64); g.fillStyle = '#ffe066'; g.fillText(text, 512, 64);
+      subTex.needsUpdate = true; subMesh.visible = true; subText = text; subUntil = performance.now() + sec * 1000;
+    }
+    function placeSub(now) {
+      if (!subMesh.visible) return;
+      if (now > subUntil) { subMesh.visible = false; subText = ''; return; }
+      var hh = Math.tan(camera.fov * Math.PI / 360), w = Math.min(hh * camera.aspect * 1.6, hh * 8);
+      subMesh.scale.set(w, w, 1); subMesh.position.set(0, -hh * 0.82 + w * 0.0625, -1);
+    }
+
+    // 義大利 brainrot 角色：有 GLB（assets/3d/brainrot，CC BY 4.0）就用，沒有就用程式拼的簡單幾何（備案）
+    function fitObj(obj, h, byMax) {
+      obj.updateMatrixWorld(true);
+      var box = new THREE.Box3(), tb = new THREE.Box3();
+      obj.traverse(function (o) { if (o.isSkinnedMesh) { o.skeleton.update(); o.computeBoundingBox(); box.union(tb.copy(o.boundingBox).applyMatrix4(o.matrixWorld)); } });
+      if (box.isEmpty()) box.setFromObject(obj);
+      var size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
+      var s = h / Math.max(byMax ? Math.max(size.x, size.y, size.z) : size.y, 0.001);
+      obj.scale.multiplyScalar(s); obj.position.set(-c.x * s, -box.min.y * s, -c.z * s);
+      obj.traverse(function (o) { if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } });
+      return obj;
+    }
+    var FALLBACK = {
+      tung_sahur: function () {
+        var g = new THREE.Group(), wood = M('#a0703f', 0.8), dark = M('#3a2412', 0.8);
+        g.add(mesh(new THREE.CylinderGeometry(0.35, 0.4, 2.1, 10), wood, 1.55));
+        [-0.15, 0.15].forEach(function (x) {
+          var lg = mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.5, 6), wood, 0.25); lg.position.x = x; g.add(lg);
+          var e = mesh(new THREE.SphereGeometry(0.09, 10, 8), M('#ffffff', 0.4), 2.2); e.position.set(x * 0.9, 2.2, 0.33); g.add(e);
+          var pu = mesh(new THREE.SphereGeometry(0.045, 8, 6), M('#111111', 0.4)); pu.position.set(x * 0.9, 2.2, 0.41); g.add(pu);
+        });
+        var mo = mesh(new THREE.BoxGeometry(0.3, 0.05, 0.05), dark, 1.9); mo.position.z = 0.38; g.add(mo);
+        [-1, 1].forEach(function (sx) { var arm = mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.0, 6), wood, 1.5); arm.position.x = sx * 0.45; arm.rotation.z = sx * 0.3; g.add(arm); });
+        var bat = mesh(new THREE.CylinderGeometry(0.05, 0.1, 1.1, 8), dark, 1.0); bat.position.set(0.65, 1.0, 0.15); bat.rotation.z = -0.5; g.add(bat); g.userData.bat = bat;
+        return g;
+      },
+      tralalero: function () {
+        var g = new THREE.Group(), blue = M('#3b82c4', 0.4), white = M('#f5f5f5', 0.5), legs = [];
+        var body = mesh(new THREE.SphereGeometry(0.5, 16, 12), blue, 0.75); body.scale.set(0.6, 0.6, 1.6); g.add(body);
+        var belly = mesh(new THREE.SphereGeometry(0.45, 14, 10), white, 0.68); belly.scale.set(0.55, 0.5, 1.45); g.add(belly);
+        var fin = mesh(new THREE.ConeGeometry(0.15, 0.4, 8), blue, 1.2); fin.position.z = -0.1; g.add(fin);
+        var tail = mesh(new THREE.ConeGeometry(0.2, 0.5, 8), blue, 0.8); tail.position.z = -0.95; tail.rotation.x = -Math.PI / 2; g.add(tail);
+        [-0.12, 0.12].forEach(function (x) { var e = mesh(new THREE.SphereGeometry(0.05, 8, 6), M('#111111', 0.3), 0.85); e.position.set(x * 2.2, 0.85, 0.55); g.add(e); });
+        [[-0.15, 0.3], [0.15, 0.3], [0, -0.35]].forEach(function (p) {
+          var leg = new THREE.Group(); leg.position.set(p[0], 0.45, p[1]);
+          leg.add(mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.4, 6), M('#d9c3a5', 0.6), -0.2));
+          var shoe = mesh(new THREE.BoxGeometry(0.12, 0.08, 0.2), M('#ffffff', 0.4), -0.42); shoe.position.z = 0.04; leg.add(shoe);
+          var sole = mesh(new THREE.BoxGeometry(0.13, 0.03, 0.21), M('#d62828', 0.5), -0.46); sole.position.z = 0.04; leg.add(sole);
+          g.add(leg); legs.push(leg);
+        });
+        g.userData.legs = legs; return g;
+      },
+      bombardiro: function () {
+        var g = new THREE.Group(), olive = M('#5b6b3a', 0.5), croc = M('#3f8f3a', 0.6), props = [];
+        var fus = mesh(new THREE.CylinderGeometry(0.22, 0.15, 1.6, 12), olive); fus.rotation.x = Math.PI / 2; g.add(fus);
+        g.add(mesh(new THREE.BoxGeometry(2.2, 0.06, 0.4), olive));
+        var fin = mesh(new THREE.BoxGeometry(0.05, 0.35, 0.3), olive, 0.2); fin.position.z = -0.7; g.add(fin);
+        var head = mesh(new THREE.BoxGeometry(0.4, 0.33, 0.45), croc); head.position.z = 0.95; g.add(head);
+        var snout = mesh(new THREE.BoxGeometry(0.3, 0.14, 0.6), croc, -0.06); snout.position.z = 1.45; g.add(snout);
+        for (var i = 0; i < 5; i++) [-1, 1].forEach(function (sx) { var th = mesh(new THREE.ConeGeometry(0.025, 0.06, 4), M('#ffffff', 0.4), -0.15); th.rotation.x = Math.PI; th.position.set(sx * 0.13, -0.15, 1.25 + i * 0.1); g.add(th); });
+        [-0.12, 0.12].forEach(function (x) { var e = mesh(new THREE.SphereGeometry(0.06, 8, 6), M('#f4c20d', 0.3), 0.2); e.position.set(x, 0.2, 1.0); g.add(e); });
+        [-0.7, 0.7].forEach(function (x) { var pr = mesh(new THREE.BoxGeometry(0.5, 0.04, 0.02), M('#222222', 0.5)); pr.position.set(x, 0, 0.22); g.add(pr); props.push(pr); });
+        g.userData.props = props; return g;
+      },
+      cappuccina: function () {
+        var g = new THREE.Group(), skin = M('#f1c9a5', 0.6), pink = M('#f9a8d4', 0.5), cup = M('#ffffff', 0.3);
+        g.add(mesh(new THREE.CylinderGeometry(0.035, 0.03, 0.65, 6), skin, 0.33));
+        var leg2 = mesh(new THREE.CylinderGeometry(0.035, 0.03, 0.55, 6), skin, 0.62); leg2.rotation.x = Math.PI / 2.4; leg2.position.z = -0.22; g.add(leg2);
+        var tutu = mesh(new THREE.ConeGeometry(0.4, 0.22, 16, 1, true), pink, 0.7); g.add(tutu);
+        g.add(mesh(new THREE.CylinderGeometry(0.1, 0.13, 0.4, 10), pink, 0.95));
+        [-1, 1].forEach(function (sx) { var arm = mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.45, 6), skin, 1.25); arm.position.x = sx * 0.14; arm.rotation.z = sx * -0.35; g.add(arm); });
+        g.add(mesh(new THREE.CylinderGeometry(0.2, 0.14, 0.26, 16), cup, 1.33));
+        g.add(mesh(new THREE.CylinderGeometry(0.185, 0.185, 0.02, 16), M('#8b5a2b', 0.7), 1.46));
+        var handle = mesh(new THREE.TorusGeometry(0.07, 0.02, 6, 12), cup, 1.33); handle.position.x = 0.21; g.add(handle);
+        return g;
+      }
+    };
+    function brainModel(id, h, byMax) {
+      var src = brainSrc[id], g = new THREE.Group(), obj;
+      if (src) {
+        obj = L.clone(src.scene); g.userData.shared = true;         // 共用 GLB 的幾何和材質：移除時不釋放
+        if (src.animations && src.animations.length) { g.userData.mixer = new THREE.AnimationMixer(obj); g.userData.mixer.clipAction(src.animations[0]).play(); }
+      } else obj = FALLBACK[id]();
+      g.add(fitObj(obj, h, byMax)); g.userData.parts = src ? {} : obj.userData;
+      return g;
+    }
+    function spawn(id, dur, step, h, byMax) {
+      despawn(id);
+      var c = live[id] = { id: id, g: brainModel(id, h, byMax), t0: performance.now(), dur: dur, step: step, leave: 0 };
+      scene.add(c.g);
+      addTween(Math.min(dur, 6) + 0.05, function () {});
+      return c;
+    }
+    function despawn(id) {
+      var c = live[id]; if (!c) return;
+      scene.remove(c.g); delete live[id];
+      if (!c.g.userData.shared) c.g.traverse(function (o) { if (o.geometry) o.geometry.dispose(); if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) { m.dispose(); }); });
+    }
+    function stepChars(now, dt) {
+      Object.keys(live).forEach(function (id) {
+        var c = live[id], t = (now - c.t0) / 1000;
+        if (t >= c.dur) { despawn(id); return; }
+        if (c.g.userData.mixer) c.g.userData.mixer.update(dt);
+        c.step(t, c, now);
+      });
+    }
+    function robotAxes() {                                      // 笨笨的前方、側邊（世界座標）
+      var f = V(-Math.sin(robot.rotation.y), 0, -Math.cos(robot.rotation.y));
+      return { f: f, s: V(-f.z, 0, f.x), p: robot.position.clone().setY(0) };
+    }
+    function across(c, t, from, to, D) {                         // 從 from 跑到 to，面向前進方向
+      c.g.position.lerpVectors(from, to, t / D);
+      c.g.rotation.y = Math.atan2(to.x - from.x, to.z - from.z);
+    }
+    var SCENE_CHARS = {
+      tralalero: function () {                                  // 鯊魚穿球鞋從笨笨前面跑過去
+        var A = robotAxes(), from = A.p.clone().addScaledVector(A.f, 1.4).addScaledVector(A.s, -3.5), to = A.p.clone().addScaledVector(A.f, 1.4).addScaledVector(A.s, 3.5);
+        spawn('tralalero', 2.6, function (t, c) {
+          across(c, t, from, to, 2.6); c.g.position.y = 0.06 * Math.abs(Math.sin(t * 18));
+          (c.g.userData.parts.legs || []).forEach(function (l, i) { l.rotation.x = Math.sin(t * 18 + i * 2.1) * 0.7; });
+        }, 1.1);
+        return true;
+      },
+      bombardiro: function () {                                 // 鱷魚轟炸機從天花板下面飛過去
+        var A = robotAxes(), y = WALL_H - 0.9, from = A.p.clone().addScaledVector(A.f, 1).addScaledVector(A.s, -7).setY(y), to = A.p.clone().addScaledVector(A.f, 1).addScaledVector(A.s, 7).setY(y);
+        spawn('bombardiro', 2.2, function (t, c) {
+          across(c, t, from, to, 2.2); c.g.position.y = y + Math.sin(t * 3) * 0.15; c.g.rotation.z = Math.sin(t * 2.5) * 0.15;
+          (c.g.userData.parts.props || []).forEach(function (pr) { pr.rotation.z = t * 60; });
+        }, 2.6, true);
+        return true;
+      },
+      cappuccina: function () {                                 // 咖啡杯頭芭蕾舞者在笨笨旁邊單腳轉圈
+        var A = robotAxes(), at = A.p.clone().addScaledVector(A.f, 0.8).addScaledVector(A.s, 1.3);
+        spawn('cappuccina', 4, function (t, c) {
+          var k = Math.min(1, t / 0.3, (4 - t) / 0.3);
+          c.g.position.copy(at); c.g.position.y = 0.05 * Math.abs(Math.sin(t * Math.PI / BEAT / 2));
+          c.g.rotation.y = t * 9; c.g.scale.setScalar(Math.max(0.01, k));
+        }, 1.6);
+        return true;
+      },
+      tung_sahur: function () {                                 // 木頭人拿球棒從房間另一頭慢慢走過來，下一句指令才退場
+        var room = roomAt[target.x + ',' + target.z], b = roomBox[room] || { x0: 0, y0: 0, x1: house.w - 1, y1: house.h - 1 };
+        var A = robotAxes(), far = null, best = -1;
+        [[b.x0, b.y0], [b.x1, b.y0], [b.x0, b.y1], [b.x1, b.y1]].forEach(function (cn) { var d = Math.hypot(cn[0] - A.p.x, cn[1] - A.p.z); if (d > best) { best = d; far = V(cn[0], 0, cn[1]); } });
+        var dir = far.clone().sub(A.p); if (dir.lengthSq() < 0.01) dir.copy(A.f);
+        var stop = A.p.clone().addScaledVector(dir.normalize(), Math.min(1.6, best));
+        spawn('tung_sahur', Infinity, function (t, c, now) {
+          var k = ease(Math.min(1, t / 5)), sp = 1 + t * 1.5;
+          c.g.position.lerpVectors(far, stop, k); c.g.position.y = 0.05 * Math.abs(Math.sin(t * sp * 3)) * (k < 1 ? 1 : 0);
+          c.g.rotation.y = Math.atan2(A.p.x - c.g.position.x, A.p.z - c.g.position.z);
+          if (c.g.userData.parts.bat) c.g.userData.parts.bat.rotation.x = Math.sin(t * sp * 3) * 0.3;
+          if (c.leave) { var lk = (now - c.leave) / 600; c.g.position.y = -lk * 3.2; if (lk >= 1) { despawn('tung_sahur'); idleSince = now; } }
+        }, 3.0);
+        return true;
+      }
+    };
+    function leaveTung() { var c = live.tung_sahur; if (c && !c.leave) { c.leave = performance.now(); addTween(0.65, function () {}); } }
+    function checkTung(now) {
+      if (motion.moving() || driving || override) idleSince = now;
+      if (live.tung_sahur || !(night || dark) || !lastSt || lastSt.over) return;
+      if (now - idleSince > TUNG_IDLE_MS) playAct('tung_sahur');
+    }
+
+    // 後室：燈光變黃、日光燈閃 4 秒，之後恢復原本的燈（顏色存起來還原，亮度由 applyLighting 依白天／夜間重算）
+    function startBackrooms() {
+      if (BRM) return false;
+      BRM = { t0: performance.now(), dur: 4000, hc: hemi.color.clone(), hg: hemi.groundColor.clone(), sc: sun.color.clone(), f: 1 };
+      hemi.color.set('#fff3a0'); hemi.groundColor.set('#8f8030'); sun.color.set('#ffe680');
+      addTween(4.05, function () {});
+      return true;
+    }
+    function stepBackrooms(now) {
+      if (!BRM) return;
+      if (now - BRM.t0 >= BRM.dur) { endBackrooms(); return; }
+      applyLighting();
+      if (Math.random() < 0.25) BRM.f = Math.random() < 0.3 ? 0.15 : 0.75 + Math.random() * 0.4;
+      hemi.intensity *= BRM.f * 1.2; sun.intensity *= BRM.f * 0.5; scene.environmentIntensity *= BRM.f;
+      lamps.forEach(function (l) { if (l.userData.light) l.userData.light.intensity *= BRM.f; });
+    }
+    function endBackrooms() { if (!BRM) return; hemi.color.copy(BRM.hc); hemi.groundColor.copy(BRM.hg); sun.color.copy(BRM.sc); BRM = null; applyLighting(); }
+    // XP 關機：2.5 秒把整個畫面調暗（曝光），換關／重來（newGame）才恢復
+    function startXP() { XP = { t0: performance.now() }; addTween(2.6, function () {}); return true; }
+    function stepXP(now) { if (XP) renderer.toneMappingExposure = EXPOSURE * (1 - 0.95 * ease(Math.min(1, (now - XP.t0) / 2500))); }
+    function resetActs() {
+      allCats().forEach(endCatAct); Object.keys(live).forEach(despawn); endBackrooms();
+      XP = null; renderer.toneMappingExposure = EXPOSURE; subMesh.visible = false; idleSince = performance.now();
+    }
+
+    function playAct(id) {
+      var ok = CAT_ACTS[id] ? catAct(id) : id === 'backrooms' ? startBackrooms() : id === 'xp_shutdown' ? startXP() :
+               SCENE_CHARS[id] ? SCENE_CHARS[id]() : false;
+      if (!ok) return false;
+      sfx('act_' + id);
+      if (SUBS[id]) subtitle(SUBS[id], { tung_sahur: 5.6, tralalero: 2.6, bombardiro: 2.2, cappuccina: 4 }[id]);
+      actLog.push(id); if (actLog.length > 20) actLog.shift();
+      lastActive = performance.now();
+      return true;
+    }
+    function updateActs(R) {
+      var acts = R.acts || [], top = acts.length ? acts[acts.length - 1][1] : 0;
+      if (R.turn !== actTurn) { if (actTurn !== null) leaveTung(); actTurn = R.turn; idleSince = performance.now(); }
+      if (actSeq !== null) acts.forEach(function (a) { if (a[1] > actSeq) playAct(a[0]); });
+      actSeq = Math.max(actSeq || 0, top);
+    }
     function shakeCam(amp, dur) { if (amp >= shake.amp * Math.max(0, 1 - (performance.now() - shake.t0) / (shake.dur * 1000))) shake = { amp: amp, t0: performance.now(), dur: dur }; }
 
     function disposeTree(o) {          // 換關：把舊的幾何、材質從 GPU 釋放（貼圖是共用的，不釋放）
@@ -968,6 +1354,7 @@
     var rideOff = false;
 
     function newGame() {      // 換關或重來：把笨笨組回去、清掉特效和痕跡
+      resetActs();
       PARTS.forEach(function (p) {
         if (p.parent !== body) body.add(p);
         p.position.copy(p.userData.home.pos); p.quaternion.copy(p.userData.home.quat);
@@ -1038,6 +1425,8 @@
       } else if (!R.rider && riderCat) { robot.remove(riderCat.g); riderCat = null; rideOff = true; }
       syncPets('cat', cats); syncPets('dog', dogs); syncPets('roach', roaches);
       rideOff = false;
+      if (moved) idleSince = performance.now();
+      updateActs(R);                       // 迷因演出（只演新的 seq）
       // 特效（只播新的）
       var fx = st.fx || [], maxId = fx.length ? fx[fx.length - 1][0] : 0;
       if (first || maxId < lastFx) lastFx = maxId;
@@ -1352,10 +1741,11 @@
           } else if (p.idle && !p.idle.isRunning()) { if (p.walk) p.walk.stop(); p.idle.play(); }
           if (p.hop) { p.hop = Math.max(0, p.hop - dt * 2.5); p.g.position.y = Math.sin(p.hop * Math.PI) * 0.35; }
           if (p.roach) { p.g.userData.anim(T); p.g.position.x += Math.sin(T * 40) * 0.002; }
-          if (p.mixer) p.mixer.update(dt);
+          stepPet(p, dt, now);             // mixer.update ＋ 迷因演出（骨頭要在 mixer 之後轉）
         });
       });
-      if (riderCat) { riderCat.mixer.update(dt); if (riderCat.hop) { riderCat.hop = Math.max(0, riderCat.hop - dt * 2.5); riderCat.g.position.y = 0.16 + Math.sin(riderCat.hop * Math.PI) * 0.3; } }
+      if (riderCat) { stepPet(riderCat, dt, now); if (riderCat.hop) { riderCat.hop = Math.max(0, riderCat.hop - dt * 2.5); riderCat.g.position.y = 0.16 + Math.sin(riderCat.hop * Math.PI) * 0.3; } }
+      stepChars(now, dt); stepBackrooms(now); stepXP(now); checkTung(now);
       Object.keys(dynObjs).forEach(function (k3) { var o = dynObjs[k3]; if (o.userData.anim) o.userData.anim(T); });
       fans.forEach(function (f) { f.rotation.y += dt * (dark ? 0 : 4); });
       if (motes) {                                      // 空氣中慢慢飄的灰塵微粒（只在房間裡的相機看得到）
@@ -1433,6 +1823,7 @@
           (Array.isArray(m.material) ? m.material : [m.material]).forEach(function (mt) { mt.transparent = near; mt.opacity = near ? 0.2 : 1; mt.depthWrite = !near; });
         });
       });
+      placeSub(now);
       renderer.render(scene, camera);
       if (REC) recFrame(now);
       lastRender = now; frames++;
@@ -1611,6 +2002,13 @@
     loop();
     // 除錯用：在瀏覽器 console 可以看場景狀況（root.__bendan3d.info()）
     root.__bendan3d = { scene: scene, camera: camera, setCam: setCam,
+      catMeme: function () {
+        return { seq: actSeq, turn: actTurn, log: actLog.slice(), chars: Object.keys(live), backrooms: !!BRM, hemi: hemi.color.getHexString(),
+                 exposure: renderer.toneMappingExposure, subtitle: subMesh.visible ? subText : '', brainrotGlb: Object.keys(brainSrc),
+                 cats: allCats().map(function (p) { return { act: p.act && p.act.kind, rot: p.pivot.rotation.toArray().slice(0, 3), y: p.pivot.position.y, yaw: p.g.rotation.y,
+                                                            legs: p.legs.length, head: !!p.head }; }) };
+      },
+      playAct: playAct,
       meme: function () { return { id: memeId, shown: memeSpr.visible ? memeSpr.userData.memeId : null, scale: memeSpr.scale.x }; },
       cycleCam: function () { var i = 0; CAMS.forEach(function (c, k) { if (c[0] === cam) i = k; }); setCam(CAMS[(i + 1) % CAMS.length][0]); return cam; },
       setQuality: function (q) { return setQuality(q); }, cycleQuality: function () { return setQuality(QORDER[(QORDER.indexOf(quality) + 1) % QORDER.length]); },
