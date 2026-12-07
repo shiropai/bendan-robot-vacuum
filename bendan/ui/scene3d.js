@@ -806,8 +806,6 @@
     // ---------- 🐱 迷因演出（貓迷因＋後室＋義大利 brainrot）：Python 的 CatMemeTracker 決定演什麼，這裡只負責演 ----------
     // 狀態裡的 robot.acts＝[[id, seq], ...]：只演 seq 比上次看到的大的（剛打開畫面時不補演舊的）。
     var CAT_ACTS = { clap: 2.2, oiia: 2.2, huh: 1.6, sad_violin: 4.2, maxwell: 3.8, banana_cat: 3.2, scream_cat: 1.1 };   // 秒
-    var SUBS = { tung_sahur: 'Tung tung tung tung tung tung tung tung tung Sahur', tralalero: 'Tralalero tralala',
-                 bombardiro: 'Bombardiro Crocodilo', cappuccina: 'Ballerina Cappuccina, mi mi mi' };
     var TUNG_IDLE_MS = 20000;                 // 🌙 夜間（或暗的關卡）＋笨笨 20 秒沒動 → Tung Tung Tung Sahur（memes.TUNG_IDLE_S）
     var EXPOSURE = renderer.toneMappingExposure;
     var actSeq = null, actTurn = null, actLog = [], BRM = null, XP = null, live = {}, idleSince = performance.now();
@@ -875,27 +873,6 @@
         P.rotation.x = -0.15 * u;
         p.legs.concat(p.back).forEach(function (l) { bend(p, l.o, AZ, -l.side * 0.55 * u); });
       }
-    }
-
-    // 字幕：掛在相機前面的一塊板子（畫進 3D 畫布，所以錄影、隱藏介面時都看得到）
-    var subCvs = document.createElement('canvas'); subCvs.width = 1024; subCvs.height = 128;
-    var subTex = new THREE.CanvasTexture(subCvs); subTex.colorSpace = THREE.SRGBColorSpace;
-    var subMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.125), new THREE.MeshBasicMaterial({ map: subTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
-    subMesh.renderOrder = 999; subMesh.visible = false; subMesh.frustumCulled = false; camera.add(subMesh); scene.add(camera);
-    var subUntil = 0, subText = '';
-    function subtitle(text, sec) {
-      var g = subCvs.getContext('2d'), fs = 64;
-      g.clearRect(0, 0, 1024, 128);
-      do { g.font = 'italic bold ' + fs + 'px sans-serif'; fs -= 4; } while (g.measureText(text).width > 990 && fs > 20);
-      g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
-      g.lineWidth = 10; g.strokeStyle = 'rgba(0,0,0,0.85)'; g.strokeText(text, 512, 64); g.fillStyle = '#ffe066'; g.fillText(text, 512, 64);
-      subTex.needsUpdate = true; subMesh.visible = true; subText = text; subUntil = performance.now() + sec * 1000;
-    }
-    function placeSub(now) {
-      if (!subMesh.visible) return;
-      if (now > subUntil) { subMesh.visible = false; subText = ''; return; }
-      var hh = Math.tan(camera.fov * Math.PI / 360), w = Math.min(hh * camera.aspect * 1.6, hh * 8);
-      subMesh.scale.set(w, w, 1); subMesh.position.set(0, -hh * 0.82 + w * 0.0625, -1);
     }
 
     // 義大利 brainrot 角色：有 GLB（assets/3d/brainrot，CC BY 4.0）就用，沒有就用程式拼的簡單幾何（備案）
@@ -1079,7 +1056,7 @@
     function stepXP(now) { if (XP) renderer.toneMappingExposure = EXPOSURE * (1 - 0.95 * ease(Math.min(1, (now - XP.t0) / 2500))); }
     function resetActs() {
       allCats().forEach(endCatAct); Object.keys(live).forEach(despawn); endBackrooms();
-      XP = null; renderer.toneMappingExposure = EXPOSURE; subMesh.visible = false; idleSince = performance.now();
+      XP = null; renderer.toneMappingExposure = EXPOSURE; idleSince = performance.now();
     }
 
     function playAct(id) {
@@ -1087,7 +1064,6 @@
                SCENE_CHARS[id] ? SCENE_CHARS[id]() : false;
       if (!ok) return false;
       sfx('act_' + id);
-      if (SUBS[id]) subtitle(SUBS[id], { tung_sahur: 5.6, tralalero: 2.6, bombardiro: 2.2, cappuccina: 4 }[id]);
       actLog.push(id); if (actLog.length > 20) actLog.shift();
       lastActive = performance.now();
       return true;
@@ -1830,7 +1806,6 @@
           (Array.isArray(m.material) ? m.material : [m.material]).forEach(function (mt) { mt.transparent = near; mt.opacity = near ? 0.2 : 1; mt.depthWrite = !near; });
         });
       });
-      placeSub(now);
       renderer.render(scene, camera);
       if (REC) recFrame(now);
       lastRender = now; frames++;
@@ -2011,7 +1986,7 @@
     root.__bendan3d = { scene: scene, camera: camera, setCam: setCam,
       catMeme: function () {
         return { seq: actSeq, turn: actTurn, log: actLog.slice(), chars: Object.keys(live), backrooms: !!BRM, hemi: hemi.color.getHexString(),
-                 exposure: renderer.toneMappingExposure, subtitle: subMesh.visible ? subText : '', brainrotGlb: Object.keys(brainSrc),
+                 exposure: renderer.toneMappingExposure, brainrotGlb: Object.keys(brainSrc),
                  cats: allCats().map(function (p) { return { act: p.act && p.act.kind, rot: p.pivot.rotation.toArray().slice(0, 3), y: p.pivot.position.y, yaw: p.g.rotation.y,
                                                             legs: p.legs.length, head: !!p.head }; }) };
       },

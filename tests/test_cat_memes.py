@@ -222,7 +222,7 @@ def test_js_wiring():
         assert f"{k}:" in JS or f"'{k}'" in JS, k                           # 每個演出都有對應的音效／動作
     assert "updateActs(R)" in JS and "a[1] > actSeq" in JS                  # 只演新的 seq
     assert "stepPet(p, dt, now)" in JS and "unbend(p); if (p.mixer) p.mixer.update(dt); if (p.act) poseCat(p, now);" in JS
-    assert "camera.add(subMesh)" in JS                                      # 字幕畫進 3D 畫布（錄影看得到）
+    assert "subtitle" not in JS and "SUBS" not in JS and "scene.add(camera)" not in JS   # 使用者要求：演出不要字幕
     assert "createOscillator" in JS and ".mp3" not in JS and ".wav" not in JS and ".ogg" not in JS
     assert "catMeme:" in JS and "playAct: playAct" in JS
     assert "!lastSt.robot.tung" in JS                                      # Tung 只在解鎖＋骰中時自己出現
@@ -309,7 +309,7 @@ def test_render_scene_acts_spawn_and_clean_up(page3d):
     pg.wait_for_timeout(300)
     cm = _cm(pg)
     assert set(cm["chars"]) == {"tralalero", "bombardiro", "cappuccina"} and cm["backrooms"] and cm["hemi"] != hemi0
-    assert cm["subtitle"]
+    assert "subtitle" not in cm
     pg.wait_for_timeout(4600)
     cm = _cm(pg)
     assert cm["chars"] == [] and not cm["backrooms"] and cm["hemi"] == hemi0
