@@ -82,7 +82,8 @@ def session_acts(s, tracker, thinking=False):
     return tracker.update(uid=g.uid, turn=getattr(s, "n_commands", 0), pos=g.pos,
                           tags=tuple(getattr(mood, "turn_tags", None) or ()), emotion=getattr(s, "emotion", None),
                           events=cur.get("events", ()) if cur else (), over=g.failed or "", cleared=g.cleared,
-                          roaches=sum(1 for o in g.objects.values() if o == "roach"), thinking=bool(thinking))
+                          roaches=sum(1 for o in g.objects.values() if o == "roach"), thinking=bool(thinking),
+                          level=g.level_id)
 
 
 def cover_html():

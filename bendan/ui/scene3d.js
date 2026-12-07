@@ -965,13 +965,19 @@
         return g;
       }
     };
+    var brainWarm = new THREE.Group();                // 每個 GLB 一份不放進場景的分身：只拿來預先編譯 shader
+    Object.keys(brainSrc).forEach(function (k) { brainWarm.add(L.clone(brainSrc[k].scene)); });
+    var BRAIN_CLIP = { tralalero: 'walk', bombardiro: 'flying' };   // GLB 要播哪個動畫（沒寫就播第一個）
+    var BRAIN_YAW = { tung_sahur: 0, tralalero: 0, bombardiro: 0, cappuccina: 0 };   // GLB 面向的修正（弧度）；12/7 實測四個都朝 +z，不用轉
     function brainModel(id, h, byMax) {
       var src = brainSrc[id], g = new THREE.Group(), obj;
       if (src) {
         obj = L.clone(src.scene); g.userData.shared = true;         // 共用 GLB 的幾何和材質：移除時不釋放
-        if (src.animations && src.animations.length) { g.userData.mixer = new THREE.AnimationMixer(obj); g.userData.mixer.clipAction(src.animations[0]).play(); }
+        var clips = src.animations || [], want = BRAIN_CLIP[id], clip = clips.filter(function (c) { return want && c.name.split('|').pop().toLowerCase() === want; })[0] || clips[0];
+        if (clip) { g.userData.mixer = new THREE.AnimationMixer(obj); g.userData.mixer.clipAction(clip).play(); }
       } else obj = FALLBACK[id]();
-      g.add(fitObj(obj, h, byMax)); g.userData.parts = src ? {} : obj.userData;
+      var inner = new THREE.Group(); inner.add(fitObj(obj, h, byMax)); inner.rotation.y = src ? (BRAIN_YAW[id] || 0) : 0;
+      g.add(inner); g.userData.parts = src ? {} : obj.userData;
       return g;
     }
     function spawn(id, dur, step, h, byMax) {
@@ -1012,7 +1018,7 @@
         return true;
       },
       bombardiro: function () {                                 // 鱷魚轟炸機從天花板下面飛過去
-        var A = robotAxes(), y = WALL_H - 0.9, from = A.p.clone().addScaledVector(A.f, 1).addScaledVector(A.s, -7).setY(y), to = A.p.clone().addScaledVector(A.f, 1).addScaledVector(A.s, 7).setY(y);
+        var A = robotAxes(), y = WALL_H - 1.4, from = A.p.clone().addScaledVector(A.f, 1).addScaledVector(A.s, -7).setY(y), to = A.p.clone().addScaledVector(A.f, 1).addScaledVector(A.s, 7).setY(y);
         spawn('bombardiro', 2.2, function (t, c) {
           across(c, t, from, to, 2.2); c.g.position.y = y + Math.sin(t * 3) * 0.15; c.g.rotation.z = Math.sin(t * 2.5) * 0.15;
           (c.g.userData.parts.props || []).forEach(function (pr) { pr.rotation.z = t * 60; });
@@ -1047,7 +1053,7 @@
     function leaveTung() { var c = live.tung_sahur; if (c && !c.leave) { c.leave = performance.now(); addTween(0.65, function () {}); } }
     function checkTung(now) {
       if (motion.moving() || driving || override) idleSince = now;
-      if (live.tung_sahur || !(night || dark) || !lastSt || lastSt.over) return;
+      if (live.tung_sahur || !(night || dark) || !lastSt || lastSt.over || !lastSt.robot.tung) return;   // 關卡還沒解鎖／這一句沒骰中
       if (now - idleSince > TUNG_IDLE_MS) playAct('tung_sahur');
     }
 
@@ -1442,6 +1448,7 @@
       }
       if (first) { motion.jump(R.x, R.y, R.facing * Math.PI / 2); robot.position.set(R.x, 0, R.y); robot.rotation.y = -R.facing * Math.PI / 2; first = false; }
       if (rebuilt) renderer.compile(scene, camera);   // 新場景的 shader 先編譯好，第一次出現時才不會卡一下
+      if (rebuilt && brainWarm.children.length) renderer.compile(brainWarm, camera, scene);   // brainrot GLB 也先編譯（用這一關的燈光）
     }
     // 燈光：暗的關卡（遊戲規則）或 🌙 夜間（純畫面效果，不影響遊戲）都用同一組暗燈
     function applyLighting() {

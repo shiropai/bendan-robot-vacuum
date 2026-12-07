@@ -13,11 +13,10 @@
 ## Brainrot (Sketchfab, CC BY 4.0)
 
 `brainrot/*.glb` 是 **CC BY 4.0**（要署名），只在 3D 演出時出現；檔案不在時前端用程式拼的簡單幾何代替。
-（連結與確切標題待補）
 
 | 檔案 | 作品 | 作者 | 來源 | 授權 |
 |---|---|---|---|---|
-| `brainrot/tung_sahur.glb` | Tung Tung Tung Sahur [NOT AI] | ESOOOO | （Sketchfab 連結待補） | CC BY 4.0 |
-| `brainrot/tralalero.glb` | Tralalero Tralala | shtran | （Sketchfab 連結待補） | CC BY 4.0 |
-| `brainrot/bombardiro.glb` | Bombardiro Crocodilo | shtran | （Sketchfab 連結待補） | CC BY 4.0 |
-| `brainrot/cappuccina.glb` | Ballerina Cappuccina | heads3029 | （Sketchfab 連結待補） | CC BY 4.0 |
+| `brainrot/tung_sahur.glb` | Tung Tung Tung Sahur [NOT AI] | ESO (@ESOOOO) | [Sketchfab](https://sketchfab.com/3d-models/tung-tung-tung-sahur-not-ai-3577ea207ce647f2a3158f4c3235089d) | CC BY 4.0 |
+| `brainrot/tralalero.glb` | Tralalero Tralala | shtran | [Sketchfab](https://sketchfab.com/3d-models/tralalero-tralala-03c50501041042839d50e04420c39f25) | CC BY 4.0 |
+| `brainrot/bombardiro.glb` | Bombardiro Crocodilo | shtran | [Sketchfab](https://sketchfab.com/3d-models/bombardiro-crocodilo-0dae807a3ff3443d9ed2cd303482f21a) | CC BY 4.0 |
+| `brainrot/cappuccina.glb` | Ballerina Cappuccina | heads3029 | [Sketchfab](https://sketchfab.com/3d-models/ballerina-cappuccina-88dd32add472483e887b47b745629671) | CC BY 4.0 |

@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from bendan.gameplay.memes import (BACKROOMS_TURNS, BANANA_STREAK, CAT_MEMES, CAT_ORDER, SCENE_ACTS, CatMemeTracker,
-                                   backrooms_due, pick_cat_meme, scene_extras)
+from bendan.gameplay.memes import (BACKROOMS_TURNS, BANANA_STREAK, CAT_MEMES, CAT_ORDER, MEME_UNLOCKS, SCENE_ACTS,
+                                   CatMemeTracker, act_chance, act_rolls, backrooms_due, meme_tier, pick_cat_meme,
+                                   scene_extras, unlocked_acts)
 from bendan.render.scene import scene_html, scene_state
 from bendan.world.game import E, Game
 
@@ -73,7 +74,7 @@ def _ids(out):
 
 def test_tracker_fires_once_per_turn_and_again_next_turn():
     tr = CatMemeTracker()
-    assert _tick(tr, 1) == {"acts": [], "turn": 1}
+    assert _tick(tr, 1)["acts"] == []
     a = _tick(tr, 1, events=["collision"])
     assert a["acts"] == [["huh", 1]]
     for _ in range(5):                                                      # 同一回合重畫好幾次：seq 不變
@@ -136,6 +137,49 @@ def test_tracker_thinking_ignores_stale_emotion():
     assert _ids(_tick(tr, 1, emotion="害怕"))[-1] == "huh"
 
 
+# ---------- 關卡解鎖＋機率 ----------
+def test_unlock_table_matches_levels_and_covers_everything():
+    from bendan.world.levels import LEVELS
+    campaign = [k for k in LEVELS if k != "eval"]
+    assert [meme_tier(k) for k in campaign] == list(range(1, 12))
+    assert meme_tier("eval") == 0 and unlocked_acts("eval") == frozenset()
+    assert unlocked_acts(campaign[-1]) == frozenset(CAT_MEMES) | frozenset(SCENE_ACTS)
+    assert unlocked_acts(0) == frozenset() and unlocked_acts(1) == {"clap", "huh"}
+    assert "bombardiro" not in unlocked_acts(9) and "tung_sahur" in unlocked_acts(9)
+    prev = frozenset()
+    for k in campaign:                                                      # 只會越來越多
+        assert prev <= unlocked_acts(k)
+        prev = unlocked_acts(k)
+    assert [t for t, _ in MEME_UNLOCKS] == list(range(1, 12))
+
+
+def test_chance_rises_linearly_and_rolls_are_reproducible():
+    assert act_chance(0) == 0 and act_chance("eval") == 0
+    assert act_chance(1) == pytest.approx(0.35) and act_chance(10) == pytest.approx(1.0)
+    ps = [act_chance(k) for k in range(1, 11)]
+    assert ps == sorted(ps) and all(b - a == pytest.approx(0.65 / 9) for a, b in zip(ps, ps[1:]))
+    rolls = [act_rolls(1, "huh", t) for t in range(400)]
+    assert rolls == [act_rolls(1, "huh", t) for t in range(400)]            # 同樣輸入永遠同樣結果
+    assert 0.25 < sum(rolls) / 400 < 0.45                                   # 大約 35%
+    assert all(act_rolls(10, "bombardiro", t) for t in range(50))           # 最後一關一定演
+    assert not any(act_rolls(1, "maxwell", t) for t in range(50))           # 還沒解鎖
+
+
+def test_tracker_level_gating():
+    tr = CatMemeTracker()
+    out = [_tick(tr, t, level=0, events=["collision", "docked"], over="exploded") for t in range(1, 30)]
+    assert all(o["acts"] == [] and o["allow"] == [] and not o["tung"] for o in out)     # 第 1 關：完全沒有
+    tr = CatMemeTracker()
+    got = {a for t in range(1, 60) for a in _ids(_tick(tr, t, level=1, events=["collision"]))}
+    assert got == {"huh"}
+    n = len(CatMemeTracker().update(uid=1, turn=1, pos=(0, 0), level=1, events=["collision"])["acts"])
+    assert n in (0, 1)
+    tr = CatMemeTracker()
+    assert _ids(_tick(tr, 3, level=3, over="exploded")) == ["oiia"]         # 第 4 關有 oiia、還沒有轟炸機
+    out = _tick(tr, 0, uid=2, level=10, cleared=True)
+    assert _ids(out)[-2:] == ["maxwell", "cappuccina"] and out["tung"]
+
+
 # ---------- scene_state ----------
 def test_scene_state_acts_field():
     g = Game(1)
@@ -143,12 +187,15 @@ def test_scene_state_acts_field():
     acts = {"acts": [["oiia", 7], ["bombardiro", 8]], "turn": 4}
     st = _state(scene_html(g, acts=acts))
     assert st["robot"]["acts"] == [["oiia", 7], ["bombardiro", 8]] and st["robot"]["turn"] == 4
+    assert st["robot"]["acts_ok"] == [] and st["robot"]["tung"] is False
+    st = scene_state(g, acts={"acts": [], "turn": 1, "allow": ["tung_sahur"], "tung": True})
+    assert st["robot"]["acts_ok"] == ["tung_sahur"] and st["robot"]["tung"] is True
 
 
 def test_widget_render_carries_acts():
     pytest.importorskip("ipywidgets")
     from bendan.ui import widget_mode
-    ui = widget_mode.WidgetGame(level=1, mode="silly", tick=0.5, seed=1, tts=False)
+    ui = widget_mode.WidgetGame(level=10, mode="silly", tick=0.5, seed=1, tts=False)
     try:
         s = ui.session
         ui._render(force=True)
@@ -178,6 +225,8 @@ def test_js_wiring():
     assert "camera.add(subMesh)" in JS                                      # 字幕畫進 3D 畫布（錄影看得到）
     assert "createOscillator" in JS and ".mp3" not in JS and ".wav" not in JS and ".ogg" not in JS
     assert "catMeme:" in JS and "playAct: playAct" in JS
+    assert "!lastSt.robot.tung" in JS                                      # Tung 只在解鎖＋骰中時自己出現
+    assert "renderer.compile(brainWarm, camera, scene)" in JS               # GLB shader 預先編譯
 
 
 # ---------- 真的跑 3D（需要 playwright＋網路）----------

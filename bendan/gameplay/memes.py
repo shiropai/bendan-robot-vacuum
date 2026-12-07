@@ -65,9 +65,34 @@
 
 義大利 brainrot 角色優先用 `bendan/assets/3d/brainrot/<id>.glb`（有才送），沒有就用程式拼的簡單幾何當備案。
 
-`CatMemeTracker.update(...)` 每次重畫呼叫一次，回傳 `{"acts": [[id, seq], ...], "turn": n}`；
+### 跟著關卡解鎖、越後面越常出現
+
+關卡順序＝`bendan/world/levels.py` 的 LEVELS（key 0 是第 1 關新手訓練場 … key 10 是第 11 關除夕大掃除）。
+解鎖是累加的；"eval"（評估場景）完全沒有演出；"daily"、"random:…" 這種挑戰關當作第 11 關（全開）。
+
+| 第幾關 | 關卡 | 新解鎖 |
+|---|---|---|
+| 1 | 新手訓練場 | （全部沒有） |
+| 2 | 客廳初體驗 | clap、huh |
+| 3 | 不准進臥室 | maxwell |
+| 4 | 貓咪與樂高地獄 | oiia、scream_cat |
+| 5 | 狗狗的驚喜 | sad_violin |
+| 6 | 派對後的早晨 | banana_cat、cappuccina |
+| 7 | 婆婆十分鐘後到 | tralalero |
+| 8 | 叛逆期 | xp_shutdown |
+| 9 | 記憶體不足 | backrooms |
+| 10 | 颱風夜停電 | tung_sahur |
+| 11 | 除夕大掃除 | bombardiro（全部） |
+
+解鎖的演出觸發時，以機率 `act_chance(level)` 真的演：第 2 關 0.35，線性升到第 11 關 1.0。
+骰子是可重現的（`act_rolls`：關卡 key＋演出 id＋第幾句指令的 CRC32），不用全域亂數。
+tung_sahur 由前端判斷，所以 tracker 另外回傳 `allow`（已解鎖清單）和 `tung`（這一句有沒有骰中）。
+除錯用的 `root.__bendan3d.playAct(id)` 不受關卡限制。
+
+`CatMemeTracker.update(...)` 每次重畫呼叫一次，回傳 `{"acts": [[id, seq], ...], "turn": n, "allow": [...], "tung": bool}`；
 seq 是全域遞增的序號，前端只演 seq 比上次看到的大的演出（同一個狀態持續好幾幀不會重播）。
 """
+import zlib
 from pathlib import Path
 
 SOURCE = "迷因圖片來源：Know Your Meme（knowyourmeme.com），僅供課程專題（期末作品）非商業使用。"
@@ -250,6 +275,55 @@ def backrooms_due(positions, turns=BACKROOMS_TURNS, span=BACKROOMS_SPAN):
     return max(xs) - min(xs) <= span and max(ys) - min(ys) <= span
 
 
+# 關卡解鎖（累加）：第幾關 → 這一關新解鎖的演出。關卡 key 0～10＝第 1～11 關
+MEME_UNLOCKS = (
+    (1, ()),
+    (2, ("clap", "huh")),
+    (3, ("maxwell",)),
+    (4, ("oiia", "scream_cat")),
+    (5, ("sad_violin",)),
+    (6, ("banana_cat", "cappuccina")),
+    (7, ("tralalero",)),
+    (8, ("xp_shutdown",)),
+    (9, ("backrooms",)),
+    (10, ("tung_sahur",)),
+    (11, ("bombardiro",)),
+)
+MAX_TIER = MEME_UNLOCKS[-1][0]
+CHANCE_FIRST, CHANCE_LAST = 0.35, 1.0               # 第 2 關 → 第 11 關，線性
+
+
+def meme_tier(level_id):
+    """關卡 key → 第幾關（1～11）。"eval" → 0（沒有演出）；None、daily、random:… → 11（全開）。"""
+    if level_id == "eval":
+        return 0
+    if isinstance(level_id, int):
+        return max(1, min(MAX_TIER, level_id + 1))
+    return MAX_TIER
+
+
+def unlocked_acts(level_id):
+    """這一關可以演哪些（frozenset）。"""
+    tier = meme_tier(level_id)
+    return frozenset(a for t, acts in MEME_UNLOCKS if t <= tier for a in acts)
+
+
+def act_chance(level_id):
+    """解鎖的演出觸發時真的演的機率：第 1 關（和 eval）0，第 2 關 0.35，線性升到第 11 關 1.0。"""
+    tier = meme_tier(level_id)
+    if tier < 2:
+        return 0.0
+    return CHANCE_FIRST + (CHANCE_LAST - CHANCE_FIRST) * (tier - 2) / (MAX_TIER - 2)
+
+
+def act_rolls(level_id, act, turn):
+    """可重現的骰子：同一關、同一個演出、同一句指令永遠是同一個結果。"""
+    if act not in unlocked_acts(level_id):
+        return False
+    p = act_chance(level_id)
+    return p >= 1.0 or zlib.crc32(f"{level_id}|{act}|{turn}".encode()) / 2 ** 32 < p
+
+
 class CatMemeTracker:
     """記住跨回合的東西（連續被罵、位置、撞牆次數、小強數），決定這一幀有沒有「新的」演出。
 
@@ -272,11 +346,15 @@ class CatMemeTracker:
         if (act, turn) in self.played:
             return
         self.played.add((act, turn))
+        if self.level is not None and not act_rolls(self.level, act, turn):   # 還沒解鎖，或這次沒骰中
+            return
         self.seq += 1
         self.acts = (self.acts + [[act, self.seq]])[-ACT_KEEP:]
 
     def update(self, *, uid, turn, pos, tags=(), emotion=None, events=(), over="", cleared=False, roaches=0,
-               thinking=False):
+               thinking=False, level=None):
+        """level：關卡 key（決定解鎖和機率）；None＝不限制（測試、工具用）。"""
+        self.level = level
         if uid != self.uid:
             self._new_game(uid, roaches)
         if turn != self.played_turn:
@@ -309,4 +387,6 @@ class CatMemeTracker:
         if cat:
             for act in [cat] + scene_extras(cat):
                 self._fire(act, turn)
-        return {"acts": [list(a) for a in self.acts], "turn": turn}
+        allow = sorted(unlocked_acts(level)) if level is not None else sorted(CAT_MEMES) + sorted(SCENE_ACTS)
+        tung = "tung_sahur" in allow and (level is None or act_rolls(level, "tung_sahur", turn))
+        return {"acts": [list(a) for a in self.acts], "turn": turn, "allow": allow, "tung": tung}
