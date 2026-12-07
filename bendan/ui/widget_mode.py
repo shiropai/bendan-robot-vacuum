@@ -340,6 +340,13 @@ body.bendan-popup-body{margin:0;overflow:hidden!important;background:#0f1d2b!imp
 .bd-mic{font-size:19px;height:40px;width:44px;border-radius:999px!important;border:1px solid rgba(255,255,255,.3);background:rgba(255,255,255,.16);cursor:pointer}
 .bd-mic.on{background:#ffe3e3;border-color:#e63946;animation:bdpulse 1s infinite}
 @keyframes bdpulse{50%{transform:scale(1.1)}}
+/* 🎤 持續聆聽：藏起輸入框和送出鈕，改顯示「聆聽中」（瀏覽器辨識時顯示正在聽到的字） */
+.bd-micwrap{display:flex;align-items:center;gap:8px}
+.bd-listen{display:none;color:#fff;font-size:15px;font-weight:700;max-width:min(520px,60vw);overflow:hidden;
+  white-space:nowrap;text-overflow:ellipsis;text-shadow:0 1px 3px rgba(0,0,0,.6)}
+.bd-inputbar.bd-listening .bendan-cmd,.bd-inputbar.bd-listening .bendan-send{display:none!important}
+.bd-inputbar.bd-listening .widget-html:has(.bd-mic){flex:1 1 auto}
+.bd-inputbar.bd-listening .bd-listen{display:block}
 /* 📜 紀錄（右側，預設收起來） */
 .bd-logw{position:absolute!important;top:60px;right:12px;bottom:150px;width:min(380px,42%)!important;z-index:7;margin:0!important;
   display:none!important;overflow:auto!important;background:rgba(255,253,247,.96);border-radius:14px;padding:8px 12px!important;
@@ -605,48 +612,146 @@ var tries = 0;
   // 給自動化腳本用（錄乾淨的畫面）：hideUI(true／false) 不跳提示；isUIHidden()；fullscreen() 切換真正的全螢幕
   root.__bendanUI = { hideUI: function (on) { return setUIHidden(on, false); }, isUIHidden: isUIHidden, fullscreen: fullscreen,
                       isFullscreenLayout: function () { return root.ownerDocument.fullscreenElement === root; } };
-  // ---- 🎤 Whisper（Python 端辨識）：按住講話、放開送出；只點一下＝開始錄，再點一下結束 ----
-  var recState = null, pressing = false, pressT = 0;
+  // ---- 🎤 麥克風：點一下＝持續聆聽（再點一下關閉）；Whisper 模式按住＝講一句、放開送出 ----
+  // 持續聆聽時藏起輸入框和送出鈕（.bd-inputbar 加上 bd-listening），旁邊顯示「聆聽中」。
+  // 笨笨自己講話（speechSynthesis）時和講完 400 ms 內不收音，免得把自己的聲音當成指令。
+  var HOLD_MS = 350;                 // 按住超過這麼久＝按住講一句
+  var TTS_GUARD_MS = 400;            // 笨笨講完後再等這麼久才收音
+  var VAD_MIN_RMS = 0.012;           // 音量切句：門檻至少這麼大（另外跟著背景噪音調高：噪音 × 3）
+  var VAD_PREROLL_MS = 300;          // 開口前多留一點，第一個字才不會被切掉
+  var VAD_SILENCE_MS = 800;          // 安靜這麼久＝一句講完
+  var VAD_MAX_MS = 15000;            // 一句最長 15 秒
+  var VAD_MIN_VOICE_MS = 300;        // 有聲音的部分太短（咳嗽、碰到桌子）就丟掉
+  var recState = null, pressing = false, pressT = 0, pressTimer = null, pressN = 0;
+  var listen = { on: false, mode: '', mic: null, seg: null, pre: [], preN: 0, floor: 0, guard: null, fails: 0 };
   function micMode() { var b = q('.bd-mic'); return b ? b.getAttribute('data-stt') : ''; }
   function canRecord() {
     return window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
   }
-  async function recStart(btn) {
-    if (recState) return;
-    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (err) { }   // 講話時笨笨先閉嘴，免得被錄進去
-    if (!canRecord()) { toast(MIC_HELP, 0); return; }
+  function ttsBusy() {                                   // 笨笨正在講話，或剛講完不到 400 ms
+    var S = window.speechSynthesis, now = Date.now();
+    if (S && S.speaking) { tts.end = now; return true; }
+    return now - (tts.end || 0) < TTS_GUARD_MS;
+  }
+  function stopTTS() { try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (err) { } }
+  async function openMic(frame) {                       // 打開麥克風；拿不到就提示並回傳 null
     var stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
-    } catch (err) { toast('🎤 拿不到麥克風（' + err.name + '）：請允許這個網站使用麥克風。', 8000); return; }
+    } catch (err) { toast('🎤 拿不到麥克風（' + err.name + '）：請允許這個網站使用麥克風。', 8000); return null; }
     var Ctx = window.AudioContext || window.webkitAudioContext, ctx;
     try { ctx = new Ctx({ sampleRate: 16000 }); } catch (err) { ctx = new Ctx(); }   // 16 kHz＝Whisper 的取樣率
-    var src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(4096, 1, 1), chunks = [];
-    node.onaudioprocess = function (e) {
-      var d = e.inputBuffer.getChannelData(0), s = 0;
-      chunks.push(new Float32Array(d));
-      for (var k = 0; k < d.length; k += 8) s += d[k] * d[k];
-      btn.style.boxShadow = '0 0 0 ' + Math.min(14, Math.sqrt(s / (d.length / 8)) * 90).toFixed(1) + 'px rgba(230,57,70,.35)';
-    };
+    var src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(frame, 1, 1);
     src.connect(node); node.connect(ctx.destination);
-    recState = { ctx: ctx, stream: stream, src: src, node: node, chunks: chunks, rate: ctx.sampleRate, toggle: false };
-    recState.timer = setTimeout(function () { recStop(btn); }, 15000);          // 最長 15 秒
-    btn.classList.add('on'); btn.textContent = '🔴';
-    if (!pressing) { recState.toggle = true; toast('🎤 錄音中……講完再按一次 🎤', 4000); }
+    return { ctx: ctx, stream: stream, src: src, node: node, rate: ctx.sampleRate };
   }
-  function recStop(btn) {
-    var r = recState; if (!r) return; recState = null;
-    clearTimeout(r.timer);
-    try { r.node.disconnect(); r.src.disconnect(); } catch (err) { /* 已經斷開 */ }
-    r.stream.getTracks().forEach(function (t) { t.stop(); });
-    r.ctx.close();
-    btn.classList.remove('on'); btn.textContent = '🎤'; btn.style.boxShadow = '';
-    var n = 0; r.chunks.forEach(function (c) { n += c.length; });
+  function closeMic(m) {
+    if (!m) return;
+    m.node.onaudioprocess = null;
+    try { m.node.disconnect(); m.src.disconnect(); } catch (err) { /* 已經斷開 */ }
+    m.stream.getTracks().forEach(function (t) { t.stop(); });
+    try { m.ctx.close(); } catch (err) { }
+  }
+  function frameRms(d) {
+    var s = 0;
+    for (var k = 0; k < d.length; k += 8) s += d[k] * d[k];
+    return Math.sqrt(s / Math.max(1, d.length / 8));
+  }
+  function ring(btn, rms) {                             // 按鈕外圈跟著音量變大
+    if (btn) btn.style.boxShadow = '0 0 0 ' + Math.min(14, rms * 90).toFixed(1) + 'px rgba(230,57,70,.35)';
+  }
+  function toPcm(chunks) {
+    var n = 0; chunks.forEach(function (c) { n += c.length; });
     var pcm = new Int16Array(n), o = 0;
-    r.chunks.forEach(function (c) {
+    chunks.forEach(function (c) {
       for (var k = 0; k < c.length; k++) { var v = Math.max(-1, Math.min(1, c[k])); pcm[o++] = v < 0 ? v * 32768 : v * 32767; }
     });
-    sendAudio(pcm, r.rate);
+    return pcm;
+  }
+  // ---- 按住講一句（push-to-talk）----
+  async function recStart(btn, id) {
+    if (recState) return;
+    var m = await openMic(4096);
+    if (!m) return;
+    if (id !== pressN || !pressing) { closeMic(m); return; }       // 拿到麥克風前就放開了（或改成持續聆聽）
+    var chunks = [];
+    m.node.onaudioprocess = function (e) {
+      var d = e.inputBuffer.getChannelData(0);
+      chunks.push(new Float32Array(d));
+      ring(btn, frameRms(d));
+    };
+    recState = { mic: m, chunks: chunks, rate: m.rate };
+    recState.timer = setTimeout(function () { recStop(btn); }, 15000);          // 最長 15 秒
+    btn.classList.add('on'); btn.textContent = '🔴';
+  }
+  function recAbort() {
+    var r = recState; if (!r) return null; recState = null;
+    clearTimeout(r.timer);
+    closeMic(r.mic);
+    var b = q('.bd-mic'); if (b) { b.classList.remove('on'); b.textContent = '🎤'; b.style.boxShadow = ''; }
+    return r;
+  }
+  function recStop(btn) {
+    var r = recAbort(); if (!r) return;
+    sendAudio(toPcm(r.chunks), r.rate);
+  }
+  // ---- 持續聆聽 ----
+  function setListenUI(on, text) {
+    var b = q('.bd-mic'), bar = q('.bd-inputbar'), lab = q('.bd-listen');
+    if (b) { b.classList.toggle('on', on); b.textContent = on ? '🔴' : '🎤'; if (!on) b.style.boxShadow = ''; }
+    if (bar) bar.classList.toggle('bd-listening', on);
+    if (lab) lab.textContent = on ? (text ? '👂 ' + text : '👂 聆聽中…（再按 🔴 關閉）') : '聆聽中';
+  }
+  function listenGuard() {                              // 離開遊戲畫面、畫面被重畫掉 → 自動關掉
+    var gs = q('.bd-gamescreen');
+    if (!root.isConnected || !q('.bd-mic') || (gs && getComputedStyle(gs).display === 'none')) contStop();
+  }
+  function contStop() {
+    listen.on = false;
+    clearInterval(listen.guard); listen.guard = null;
+    closeMic(listen.mic); listen.mic = null;
+    listen.seg = null; listen.pre = []; listen.preN = 0;
+    if (rec) { var r = rec; rec = null; try { r.abort(); } catch (err) { } }
+    setListenUI(false);
+  }
+  function contBegin(mode) {
+    listen.on = true; listen.mode = mode; listen.fails = 0;
+    listen.seg = null; listen.pre = []; listen.preN = 0; listen.floor = VAD_MIN_RMS / 3;
+    setListenUI(true);
+    clearInterval(listen.guard); listen.guard = setInterval(listenGuard, 1000);
+  }
+  async function contStart() {                          // Whisper：麥克風一直開著，用音量切出一句一句送去辨識
+    if (listen.on || recState) return;
+    if (!canRecord()) { toast(MIC_HELP, 0); return; }
+    contBegin('whisper');
+    var m = await openMic(2048);
+    if (!m) { contStop(); return; }
+    if (!listen.on) { closeMic(m); return; }            // 等麥克風的時候又被關掉了
+    listen.mic = m;
+    m.node.onaudioprocess = function (e) { vadFrame(e.inputBuffer.getChannelData(0), m.rate); };
+  }
+  function vadFrame(d, rate) {
+    var L = listen; if (!L.on) return;
+    var rms = frameRms(d), ms = d.length / rate * 1000;
+    ring(q('.bd-mic'), rms);
+    if (ttsBusy()) { L.seg = null; L.pre = []; L.preN = 0; return; }     // 笨笨在講話：不收音，講到一半的也丟掉
+    var loud = rms > Math.max(VAD_MIN_RMS, L.floor * 3);
+    // 背景噪音：變小時很快跟上，變大時慢慢跟上（持續的噪音最後不會一直被當成講話）
+    L.floor = rms < L.floor ? L.floor * 0.8 + rms * 0.2 : L.floor * 0.995 + rms * 0.005;
+    var f = new Float32Array(d);
+    if (!L.seg) {
+      L.pre.push(f); L.preN += f.length;
+      while (L.pre.length > 1 && (L.preN - L.pre[0].length) / rate * 1000 >= VAD_PREROLL_MS) L.preN -= L.pre.shift().length;
+      if (loud) { L.seg = { chunks: L.pre, n: L.preN, voice: ms, silence: 0 }; L.pre = []; L.preN = 0; }
+      return;
+    }
+    var s = L.seg;
+    s.chunks.push(f); s.n += f.length;
+    if (loud) { s.voice += ms; s.silence = 0; } else s.silence += ms;
+    if (s.silence >= VAD_SILENCE_MS || s.n / rate * 1000 >= VAD_MAX_MS) {
+      L.seg = null;
+      if (s.voice >= VAD_MIN_VOICE_MS) sendAudio(toPcm(s.chunks), rate, true);   // 持續聆聽一律自動送出
+    }
   }
   function wavBase64(pcm, rate) {
     var buf = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(buf);
@@ -660,10 +765,10 @@ var tries = 0;
     for (var j = 0; j < bytes.length; j += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(j, j + 0x8000));
     return btoa(bin);
   }
-  function sendAudio(pcm, rate) {
+  function sendAudio(pcm, rate, forceAuto) {
     var box = q('.bendan-audio input'); if (!box) return;
     var auto = q('.bd-autosend');
-    box.value = JSON.stringify({ wav: wavBase64(pcm, rate), auto: !auto || auto.checked, id: Date.now() });
+    box.value = JSON.stringify({ wav: wavBase64(pcm, rate), auto: !!forceAuto || !auto || auto.checked, id: Date.now() });
     box.dispatchEvent(new Event('change', { bubbles: true }));
   }
   // 測試用：不用麥克風，直接把一段聲音（Float32Array、取樣率）送進辨識流程
@@ -672,47 +777,69 @@ var tries = 0;
     for (var k = 0; k < floats.length; k++) { var v = Math.max(-1, Math.min(1, floats[k])); pcm[k] = v < 0 ? v * 32768 : v * 32767; }
     sendAudio(pcm, rate || 16000);
   };
+  root.__bendanMic = { listening: function () { return listen.on; }, stop: contStop };
   root.addEventListener('pointerdown', function (e) {
     var b = e.target.closest('[data-act=mic]');
     if (!b || micMode() !== 'whisper') return;
     e.preventDefault();
-    if (recState) { if (recState.toggle) recStop(b); return; }
+    if (recState) return;
+    if (listen.on) { contStop(); return; }              // 持續聆聽中 → 點一下關掉
+    if (!canRecord()) { toast(MIC_HELP, 0); return; }
     try { b.setPointerCapture(e.pointerId); } catch (err) { /* 舊瀏覽器 */ }
     pressing = true; pressT = Date.now();
-    recStart(b);
+    var id = ++pressN;
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(function () { if (pressing && id === pressN) stopTTS(); }, HOLD_MS);   // 按住講話：笨笨先閉嘴
+    recStart(b, id);
   });
   root.addEventListener('pointerup', function () {
     if (!pressing) return;
-    pressing = false;
-    if (!recState || recState.toggle) return;
-    if (Date.now() - pressT < 350) { recState.toggle = true; toast('🎤 錄音中……講完再按一次 🎤', 4000); }
+    pressing = false; clearTimeout(pressTimer);
+    if (Date.now() - pressT < HOLD_MS) { pressN++; recAbort(); contStart(); }   // 只點一下 → 持續聆聽
     else recStop(q('.bd-mic'));
   });
+  root.addEventListener('pointercancel', function () {
+    if (!pressing) return;
+    pressing = false; clearTimeout(pressTimer); pressN++; recAbort();
+  });
+  // ---- 瀏覽器的語音辨識（沒有 Whisper 時）：continuous，每一句辨識完就送出；斷掉了自己重新開始 ----
   function mic(btn) {
+    if (listen.on) { contStop(); return; }
     var R = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (rec) { rec.stop(); return; }
     if (!R || !window.isSecureContext) { toast(MIC_HELP, 0); return; }
-    var i = input(), finalText = '';
-    rec = new R(); rec.lang = 'zh-TW'; rec.interimResults = true; rec.continuous = false;
-    btn.classList.add('on'); btn.textContent = '🔴';
-    rec.onresult = function (ev) {
-      var t = ''; finalText = '';
-      for (var k = 0; k < ev.results.length; k++) {
-        t += ev.results[k][0].transcript;
-        if (ev.results[k].isFinal) finalText += ev.results[k][0].transcript;
+    contBegin('browser');
+    browserRun();
+  }
+  function browserRun() {
+    if (!listen.on || listen.mode !== 'browser' || rec) return;
+    var R = window.SpeechRecognition || window.webkitSpeechRecognition;
+    var r = new R(), sent = {};                         // sent[k]：第 k 個結果已經處理過，不會送兩次
+    r.lang = 'zh-TW'; r.interimResults = true; r.continuous = true;
+    rec = r;
+    r.onresult = function (ev) {
+      listen.fails = 0;
+      var interim = '';
+      for (var k = ev.resultIndex; k < ev.results.length; k++) {
+        var res = ev.results[k], t = res[0].transcript;
+        if (!res.isFinal) { interim += t; continue; }
+        if (sent[k]) continue;
+        sent[k] = true;
+        if (t.trim() && !ttsBusy()) send(t.trim());    // 笨笨在講話（或剛講完）時聽到的不算
       }
-      if (i) i.value = t;
+      if (listen.on) setListenUI(true, interim);
     };
-    rec.onerror = function (ev) {
-      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') toast(MIC_HELP, 0);
-      else if (ev.error !== 'no-speech' && ev.error !== 'aborted') toast('🎤 語音辨識錯誤：' + ev.error);
+    r.onerror = function (ev) {
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') { contStop(); toast(MIC_HELP, 0); return; }
+      if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
+        if (++listen.fails >= 5) { contStop(); toast('🎤 語音辨識一直出錯（' + ev.error + '），先關掉了。', 8000); }
+        else toast('🎤 語音辨識錯誤：' + ev.error, 3000);
+      }
     };
-    rec.onend = function () {
-      btn.classList.remove('on'); btn.textContent = '🎤'; rec = null;
-      var auto = q('.bd-autosend');
-      if (finalText.trim() && (!auto || auto.checked)) send(finalText);
+    r.onend = function () {
+      if (rec === r) rec = null;
+      if (listen.on && listen.mode === 'browser') setTimeout(browserRun, 300);   // 還開著 → 重新開始聽
     };
-    try { rec.start(); } catch (err) { rec = null; btn.classList.remove('on'); btn.textContent = '🎤'; toast(MIC_HELP, 0); }
+    try { r.start(); } catch (err) { rec = null; contStop(); toast(MIC_HELP, 0); }
   }
 
   // ===== v7：笨笨連續移動（每移動一格或轉 90 度＝30 幀）=====
@@ -768,7 +895,7 @@ var tries = 0;
   }
 
   // ===== v7：🔊 笨笨說話（瀏覽器內建語音合成，不用裝東西；Mac 有「美佳」、Chrome 有「Google 國語（臺灣）」）=====
-  var tts = { n: -1, voice: null };
+  var tts = { n: -1, voice: null, end: 0 };
   var EMO_VOICE = { '開心': [1.45, 1.1], '得意': [1.35, 1.05], '生氣': [0.85, 1.25], '委屈': [1.25, 0.9],
                     '害怕': [1.6, 1.3], '普通': [1.2, 1.05] };       // [音高, 語速]：跟著笨笨的情緒變
   function pickVoice() {
@@ -797,6 +924,7 @@ var tries = 0;
     if (tts.voice) u.voice = tts.voice;
     var pv = EMO_VOICE[s.sayEmo] || EMO_VOICE['普通'];
     u.pitch = pv[0]; u.rate = pv[1];
+    u.onend = u.onerror = function () { tts.end = Date.now(); };   // 🎤 持續聆聽：講完 400 ms 內也不收音
     S.cancel();                                  // 只唸最新的一句
     S.speak(u);
   }
@@ -821,12 +949,12 @@ def _js_loader():
 def mic_html(stt_label=""):
     """🎤 按鈕。有 Whisper 時 data-stt="whisper"（按住說話），否則用瀏覽器的語音辨識（課程伺服器是 http，會提示改用電腦聽寫）。"""
     if stt_label:
-        mode, tip = "whisper", f"按住說話、放開送出（只點一下＝開始，再點一下結束）｜{stt_label}"
+        mode, tip = "whisper", f"點一下＝持續聆聽（再點一下關閉）、按住＝講一句（放開送出）｜{stt_label}"
     else:
-        mode, tip = ("browser", "語音輸入（這台電腦沒有 Whisper，改用瀏覽器的語音辨識）。課程伺服器是 http，瀏覽器不給麥克風："
-                     "請用電腦內建聽寫（Mac 按兩下 fn、Windows 按 Win+H）")
-    return (f"<button class='bd-mic' data-act='mic' data-stt='{mode}' "
-            f"title='{html.escape(tip, quote=True)}'>🎤</button>")
+        mode, tip = ("browser", "點一下＝持續聆聽（再點一下關閉）。這台電腦沒有 Whisper，改用瀏覽器的語音辨識。"
+                     "課程伺服器是 http，瀏覽器不給麥克風：請用電腦內建聽寫（Mac 按兩下 fn、Windows 按 Win+H）")
+    return (f"<span class='bd-micwrap'><button class='bd-mic' data-act='mic' data-stt='{mode}' "
+            f"title='{html.escape(tip, quote=True)}'>🎤</button><span class='bd-listen'>聆聽中</span></span>")
 
 
 MIC_HTML = mic_html()
@@ -855,6 +983,8 @@ class WidgetGame:
         self.closed = False
         self.stt = stt                              # 語音辨識後端（bendan.voice）；None＝用瀏覽器的語音辨識
         self.stt_future = None
+        self.stt_pending = None                     # 聽寫中又來一段（持續聆聽）：排隊最多 1 段，新的蓋掉舊的
+        self._stt_lock = threading.Lock()
         H = lambda cls, value="": self._html(cls, value)   # noqa: E731
 
         self.js = W.HTML(_js_loader())
@@ -1054,15 +1184,31 @@ class WidgetGame:
             self.say = "🎤 這台電腦沒有 Whisper：pip install mlx-whisper（Mac）或 faster-whisper，再重新執行這一格。"
             self.dirty = True
             return
-        if self.stt_future is not None:
-            self.say = "🎧 上一句還在聽寫，等一下再講。"
-            self.dirty = True
-            return
+        with self._stt_lock:
+            if self.stt_future is not None:
+                self.stt_pending = msg              # 上一句還在聽寫：這句排在後面（只留最新的一段）
+                self.say = "🎧 聽寫中……下一句排隊中"
+                self.dirty = True
+                return
+            self._start_stt(msg)
+
+    def _start_stt(self, msg):
+        """開始聽寫一段錄音（呼叫的人要先拿 _stt_lock）。"""
         from ..voice import transcribe
         self.stt_future = STT_EXECUTOR.submit(transcribe, msg["wav"], self.stt)
         self.stt_auto = bool(msg.get("auto", True))
         self.say = "🎧 聽寫中……"
         self.dirty = True
+
+    def _stt_finished(self):
+        """背景迴圈：聽寫完成 → 處理結果，再開始排隊的下一段。"""
+        with self._stt_lock:
+            fut, self.stt_future = self.stt_future, None
+        self._voice_done(fut)
+        with self._stt_lock:
+            if self.stt_future is None and self.stt_pending is not None:
+                msg, self.stt_pending = self.stt_pending, None
+                self._start_stt(msg)
 
     def _voice_done(self, fut):
         """語音辨識完成（在背景迴圈裡呼叫）：送出指令，或放進輸入框讓玩家改。"""
@@ -1356,8 +1502,7 @@ class WidgetGame:
                             self._talk(res["say"] or "……")      # 串流先講過同一句就不再講（語音才不會唸兩次）
                     self.dirty = True
                 if self.stt_future is not None and self.stt_future.done():
-                    fut, self.stt_future = self.stt_future, None
-                    self._voice_done(fut)
+                    self._stt_finished()
                 if self.future is None:
                     fb = self.session.pop_feedback()
                     if fb:
