@@ -8,11 +8,14 @@ import json
 from .board import EMOJI, EMOTION_ICON, FORBIDDEN_FILL, MOOD_LID, ROOM_COLORS
 
 
-def scene_state(game, mood=None, emotion=None, thinking=False, tick=0.25, meme=None):
+def scene_state(game, mood=None, emotion=None, thinking=False, tick=0.25, meme=None, acts=None):
     """回傳 dict：地圖、物件、機器人、迷霧。座標都是格子 (x, y)，y 向下＝南。
 
     meme：笨笨頭上要飄的迷因圖 id（`bendan.gameplay.memes.pick_meme` 的結果），None＝不顯示。
     圖本身在素材包（.bd-assets 的 "memes"）裡只送一次，這裡只送 id。
+    acts：3D 演出（`bendan.gameplay.memes.CatMemeTracker.update` 的結果）
+    `{"acts": [[id, seq], ...], "turn": n, "allow": [...], "tung": bool}`；前端只演 seq 比上次大的。
+    acts_ok／tung 給前端自己判斷的 Tung Tung Tung Sahur 用（已解鎖、這一句骰中）。None＝沒有演出。
     """
     tiles = []
     for y in range(game.h):
@@ -40,7 +43,9 @@ def scene_state(game, mood=None, emotion=None, thinking=False, tick=0.25, meme=N
                   "lid": MOOD_LID.get(mood, "#98c1d9"), "emotion": EMOTION_ICON.get(emotion, ""),
                   "thinking": bool(thinking), "low": game.battery_pct < 25,
                   "driving": game.driving, "vac": game.vacuum,
-                  "dmg": game.damage, "rider": "cat" if game.rider else None, "meme": meme or None},
+                  "dmg": game.damage, "rider": "cat" if game.rider else None, "meme": meme or None,
+                  "acts": [list(a) for a in (acts or {}).get("acts", ())], "turn": (acts or {}).get("turn", 0),
+                  "acts_ok": list((acts or {}).get("allow", ())), "tung": bool((acts or {}).get("tung"))},
         "tick": tick,                    # 前端用來算等速移動的速度（每個 tick 走一格）
         "rooms": [[name, (x0 + x1 + 1) / 2, (y0 + y1 + 1) / 2, name in game.forbidden]
                   for name, (x0, y0, x1, y1) in game.rooms.items()],
