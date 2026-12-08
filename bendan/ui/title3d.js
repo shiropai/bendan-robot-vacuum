@@ -91,9 +91,10 @@
   function syncCover() {
     if (coverGo && !coverGo.isConnected) { coverGoFinish(coverGo); return; }   // 覆蓋層沒等到動畫結束就被移出頁面：收尾（收尾會再叫一次這裡）
     var doc = root.ownerDocument;
-    if (doc !== coverDoc) {                  // 開成獨立視窗後 DOM 搬到新視窗：改聽新視窗的分頁隱藏事件
+    if (doc !== coverDoc) {                  // 開成獨立視窗或拉回 Notebook：改聽新視窗的分頁隱藏事件，並重啟 rAF
       if (coverDoc) coverDoc.removeEventListener('visibilitychange', syncCover);
       doc.addEventListener('visibilitychange', syncCover); coverDoc = doc;
+      if (cover3d) { cover3d.setPaused(true); cover3d.setPaused(false); }
     }
     var qk = savedQuality();
     if (qk !== coverQ) {                     // 在設定面板換了畫質（面板按鈕的 class 會變，這裡就會被叫到）：照新畫質重建
@@ -177,6 +178,8 @@
     if (!anims.length) { coverGoFinish(go); return; }
     function done() { coverGoFinish(go); }
     Promise.all(anims.map(function (a) { return a.finished; })).then(done, done);
+    // 保底逾時：避免在獨立視窗或瀏覽器節流時動畫事件沒送到導致覆蓋層卡死
+    win.setTimeout(done, 1500);
     if (cover3d) cover3d.dive(go.querySelector('.bd-go-cam'));
   }
   function coverGoEnd(e) {

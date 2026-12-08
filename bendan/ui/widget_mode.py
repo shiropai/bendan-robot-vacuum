@@ -268,7 +268,7 @@ body.bendan-popup-body{margin:0;overflow:hidden!important;background:#0f1d2b!imp
 .bd-pill-main{background:linear-gradient(105deg,#0b0b0b 0 9%,#e60012 9% 100%)!important;box-shadow:max(4px,.45cqw) max(4px,.45cqw) 0 #0b0b0b!important}
 .bd-pill:hover,.bd-pill.mod-active{transform:translateX(.35em) scale(1.08) rotate(-3deg) skewX(-14deg);color:#e60012!important;
   background:linear-gradient(105deg,#e60012 0 9%,#fff 9% 100%)!important;box-shadow:max(5px,.6cqw) max(5px,.6cqw) 0 #0b0b0b!important}
-.bd-pill:active{animation:bdSlamIn .5s cubic-bezier(.2,1.4,.4,1) backwards,bdImpact .22s ease-out;filter:brightness(1.2)}
+.bd-pill:active{animation:bdImpact .22s ease-out;filter:brightness(1.2)}
 @keyframes bdSlamIn{0%{opacity:0;transform:translateX(-130%) skewX(-30deg)}65%{opacity:1;transform:translateX(5%) skewX(-8deg)}
   100%{transform:skewX(-14deg)}}
 @keyframes bdImpact{0%{transform:translateX(.2em) scale(.9) skewX(-14deg)}
@@ -330,9 +330,9 @@ body.bendan-popup-body{margin:0;overflow:hidden!important;background:#0f1d2b!imp
   .bd-cutin,.bd-cutin.on{transform:none;opacity:0;transition:opacity .25s,visibility 0s .25s}   /* 角色插入不甩進來，只淡入淡出 */
   .bd-cutin.on{opacity:1;transition:opacity .25s,visibility 0s}}
 .bd-panel{position:absolute!important;right:4%;top:6%;bottom:6%;width:min(560px,54%)!important;margin:0!important;z-index:4;
-  overflow:auto!important;background:rgba(255,255,255,.97);border-radius:18px;padding:14px 18px!important;
+  overflow-y:auto!important;overflow-x:hidden!important;box-sizing:border-box;background:rgba(255,255,255,.97);border-radius:18px;padding:14px 18px!important;
   box-shadow:0 10px 30px rgba(0,0,0,.4);gap:8px;color:#222}
-.bd-panel>*{flex-shrink:0!important}   /* 內容比面板高時用捲的，不要把按鈕列擠成 0 高 */
+.bd-panel>*{flex-shrink:0!important;max-width:100%;box-sizing:border-box}   /* 內容比面板高時用捲的，不要把按鈕列擠成 0 高 */
 .bd-panel h3{margin:0 0 4px;font-size:20px}
 .bd-panel .widget-dropdown select{font-size:15px;height:36px;border-radius:10px}
 .bd-setrow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:14px}
@@ -343,6 +343,7 @@ body.bendan-popup-body{margin:0;overflow:hidden!important;background:#0f1d2b!imp
 .bd-modelpick button{font-weight:bold;border-radius:999px!important;margin-right:4px!important}
 .bd-modelpick button.mod-active{background:#ffb703!important;box-shadow:inset 0 0 0 2px #c98a00!important}
 .bd-ttsbtn{border-radius:999px!important;font-weight:bold!important}
+.bd-ttsbtn.mod-active{background:#ffb703!important;border-color:#c98a00!important;box-shadow:inset 0 0 0 2px #c98a00!important;color:#222!important}
 .bd-muted{color:#888;font-size:13px}
 /* 跑分表 */
 .bd-bench h3{margin:6px 0}
@@ -455,7 +456,10 @@ body.bendan-popup-body{margin:0;overflow:hidden!important;background:#0f1d2b!imp
 .bd-log-open .bd-logw{display:block!important}
 .bd-log-h{font-weight:800;margin:6px 0 2px;font-size:14px}
 /* 結算卡片、說明面板 */
-.bd-resultw{position:absolute!important;left:50%;top:46%;transform:translate(-50%,-50%);z-index:8;margin:0!important;width:min(520px,92%)!important}
+.bd-resultw{position:absolute!important;left:50%;top:54%;transform:translate(-50%,-50%);z-index:8;margin:0!important;width:min(520px,92%)!important;max-height:78%;overflow-y:auto}
+/* CSS 滿版降級（當 JupyterLab 內嵌環境忽略原生 requestFullscreen 時使用） */
+.bendan-game.bd-fullview{position:fixed!important;inset:0;width:100vw!important;height:100vh!important;max-width:none!important;z-index:2147483000;background:#000}
+.bendan-game.bd-fullview .bendan-stage{width:100vw!important;height:100vh!important;border-radius:0!important}
 .bd-result{background:rgba(255,253,247,.97);border-radius:20px;padding:16px 20px;box-shadow:0 14px 40px rgba(0,0,0,.45);border:4px solid #2a9d8f}
 .bd-result-fail{border-color:#d62828}
 .bd-res-title{font-size:26px;font-weight:900;color:#2a9d8f}
@@ -588,6 +592,10 @@ var tries = 0;
     if (e.key === 'Escape') {
       e.preventDefault();
       if (root.classList.contains('bd-menu-open')) { menu(false); return; }
+      if (root.classList.contains('bd-fullview') && root.ownerDocument.fullscreenElement !== root) {
+        root.classList.remove('bd-fullview', 'bd-noui', 'bd-noui-silent');
+        return;
+      }
       clickBtn('bendan-stop'); return;
     }
     if (typing(e) || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
@@ -677,6 +685,7 @@ var tries = 0;
     root.__win = w;
     w.addEventListener('pagehide', function () { dock(true); });
     window.addEventListener('beforeunload', function () { try { w.close(); } catch (err) {} });
+    if (root.__bendan3d && root.__bendan3d.resumeLoop) root.__bendan3d.resumeLoop();
     setTimeout(function () { var i = input(); if (i) i.focus(); }, 200);
   }
   function dock(fromClose) {
@@ -686,11 +695,27 @@ var tries = 0;
     root.classList.remove('bendan-popped', 'bd-menu-open');
     if (!fromClose) root.classList.add('bd-inline');            // 按「拉回 Notebook」：在 Notebook 裡繼續玩
     if (!fromClose && w && !w.closed) w.close();
+    if (root.__bendan3d && root.__bendan3d.resumeLoop) root.__bendan3d.resumeLoop();
   }
   function fullscreen() {
     var d = root.ownerDocument;
     if (d.fullscreenElement) { d.exitFullscreen(); return; }
-    if (root.requestFullscreen) root.requestFullscreen().catch(function (err) { toast('無法全螢幕：' + err.message); });
+    if (root.classList.contains('bd-fullview')) { root.classList.remove('bd-fullview', 'bd-noui', 'bd-noui-silent'); return; }
+    if (root.requestFullscreen) {
+      try {
+        var p = root.requestFullscreen();
+        if (p && p.catch) p.catch(function () { root.classList.add('bd-fullview'); toast('⛶ 已切換為滿版模式（按 F 或 ⛶ 退出）。', 3500); });
+      } catch (err) {
+        root.classList.add('bd-fullview'); toast('⛶ 已切換為滿版模式（按 F 或 ⛶ 退出）。', 3500); return;
+      }
+      setTimeout(function () {
+        if (d.fullscreenElement !== root && !root.classList.contains('bd-fullview')) {
+          root.classList.add('bd-fullview'); toast('⛶ 已切換為滿版模式（按 F 或 ⛶ 退出）。', 3500);
+        }
+      }, 300);
+    } else {
+      root.classList.add('bd-fullview'); toast('⛶ 已切換為滿版模式（按 F 或 ⛶ 退出）。', 3500);
+    }
   }
   root.tabIndex = -1;                                   // 點 3D 畫面也會讓遊戲拿到焦點，F／H／N 快捷鍵才收得到
   root.addEventListener('fullscreenchange', function () {
@@ -1065,7 +1090,7 @@ def mic_html(stt_label=""):
 MIC_HTML = mic_html()
 CLOSE_POPUP = ("<img src='data:,' alt='' style='display:none' onerror=\"var r=this.closest('.bendan-game');"
                "if(r&&r.classList.contains('bendan-popped'))window.close();\">")
-INPUT_HINT = "跟笨笨說話，按 Enter 送出（用電腦聽寫：Mac 按兩下 fn、Windows 按 Win+H）"
+INPUT_HINT = "跟笨笨說話，按 Enter 送出（Win+H / fn 兩下語音聽寫）"
 
 
 class WidgetGame:
@@ -1485,6 +1510,10 @@ class WidgetGame:
         self.game_screen.layout.display = "none" if on else "flex"
         if on:
             self._close_extra()
+            if not self.closed:
+                for w in (self.btn_play, self.btn_test, self.btn_settings, self.btn_quit):
+                    w.disabled = False
+                self.btn_settings.value = self.btn_test.value = False
             self._set_dropdown(self.session.game.level_id if not self.session.game.cleared
                                else self.progress.next_level())
             self._level_info()
@@ -1697,7 +1726,7 @@ class WidgetGame:
         self._render(force=True)
 
 
-def play_widgets(level=None, mode="silly", tick=0.5, feedback_rounds=1, unlock_all=False, seed=None, view="3d",
+def play_widgets(level=None, mode="silly", tick=0.5, feedback_rounds=1, unlock_all=True, seed=None, view="3d",
                  voice="auto", tts=True):
     """▶️ 遊戲視窗（推薦）。在 Notebook 顯示一張啟動卡片：按「▶ 開啟遊戲視窗」開全畫面的獨立視窗（或「在這裡玩」）。
 

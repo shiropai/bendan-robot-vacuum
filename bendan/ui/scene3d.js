@@ -1991,9 +1991,11 @@
       renderer.setSize(bw, bh, false); camera.aspect = W / H; camera.updateProjectionMatrix(); lastActive = now;
     }
     function ease(k) { return k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2; }
+    var loopRaf = 0, loopWin = null;
     function loop() {
       var win = cvs.ownerDocument.defaultView || window;     // 彈出視窗後要用新視窗的 rAF
-      win.requestAnimationFrame(loop);
+      loopWin = win;
+      loopRaf = win.requestAnimationFrame(loop);
       var dt = Math.min(clock.getDelta(), 0.05), now = performance.now(), T = clock.elapsedTime;
       if (!cvs.isConnected || cvs.offsetParent === null) {               // 畫面被藏起來（主畫面、別的分頁）：完全不畫
         if (REC && now - REC.lastFrame > 5000) stopRec('遊戲畫面被關掉了，自動停止錄影');
@@ -2382,9 +2384,14 @@
       if (now - R0.t0 > REC_MAX_MS) stopRec('錄滿 10 分鐘，自動停止');
     }
     var stats = document.createElement('div'); stats.className = 'bd-stats'; stats.style.display = 'none'; host.appendChild(stats);
+    function resumeLoop() {
+      if (loopRaf && loopWin) { try { loopWin.cancelAnimationFrame(loopRaf); } catch (e) {} loopRaf = 0; }
+      lastActive = performance.now();
+      loop();
+    }
     loop();
     // 除錯用：在瀏覽器 console 可以看場景狀況（root.__bendan3d.info()）
-    root.__bendan3d = { scene: scene, camera: camera, setCam: setCam,
+    root.__bendan3d = { scene: scene, camera: camera, setCam: setCam, resumeLoop: resumeLoop,
       catMeme: function () {
         return { seq: actSeq, turn: actTurn, log: actLog.slice(), chars: Object.keys(live), backrooms: !!BRM, hemi: hemi.color.getHexString(),
                  exposure: renderer.toneMappingExposure, brainrotGlb: Object.keys(brainSrc),
