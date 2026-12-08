@@ -236,8 +236,158 @@
   function savedQuality() { try { var q = localStorage.getItem('bendan-quality'); return QUALITY[q] ? q : 'auto'; } catch (e) { return 'auto'; } }
   var FAIL_TXT = { exploded: '💥 笨笨爆炸了', out_of_battery: '🪫 沒電了', time_up: '👣 步數用完了' };
 
+  // 3D 小工具（遊戲場景和主畫面封面 title3d.js 共用）：程式產生的貼圖、材質、零件合併、地上的接觸陰影
+  function bot3dKit(THREE) {
+    function canvasTex(draw, size, repeat, h) {
+      var c = document.createElement('canvas'); c.width = size || 512; c.height = h || c.width; draw(c.getContext('2d'), c.width, c.height);
+      var t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = 8; if (repeat) t.repeat.set(repeat, repeat); return t;
+    }
+    // 材質（M）、會投影也接受陰影的 mesh
+    var M = function (c, r, extra) { return new THREE.MeshPhysicalMaterial(Object.assign({ color: c, roughness: r === undefined ? 0.5 : r }, extra || {})); };
+    function mesh(geo, mat, y) { var m = new THREE.Mesh(geo, mat); m.castShadow = true; m.receiveShadow = true; if (y !== undefined) m.position.y = y; return m; }
+    // 合併幾何：把好幾個小零件烤成一個 BufferGeometry（少很多 draw call）
+    function mergeParts(list) {          // list: [[geometry, Object3D 的位置／旋轉／縮放], ...]
+      var pos = [], nor = [], n = 0;
+      list.forEach(function (it) {
+        it[1].updateMatrix(); var g = (it[0].index ? it[0].toNonIndexed() : it[0].clone()); g.applyMatrix4(it[1].matrix);
+        pos.push(g.attributes.position.array); nor.push(g.attributes.normal.array); n += g.attributes.position.array.length; g.dispose();
+      });
+      var P = new Float32Array(n), N = new Float32Array(n), o = 0;
+      pos.forEach(function (a, i) { P.set(a, o); N.set(nor[i], o); o += a.length; });
+      var out = new THREE.BufferGeometry(); out.setAttribute('position', new THREE.BufferAttribute(P, 3)); out.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+      out.computeBoundingSphere(); return out;
+    }
+    var contactTex = canvasTex(function (g, S) {
+      var gr = g.createRadialGradient(S / 2, S / 2, S * 0.1, S / 2, S / 2, S * 0.5); gr.addColorStop(0, 'rgba(0,0,0,0.35)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, S, S);
+    }, 64);
+    var contactMat = new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, depthWrite: false });
+    return { canvasTex: canvasTex, M: M, mesh: mesh, mergeParts: mergeParts, contactTex: contactTex, contactMat: contactMat };
+  }
+
+  // ---------- 笨笨（掃地機器人）：本地座標 −z＝前方。body 裡的零件爆炸時會飛出去 ----------
+  // 遊戲場景（make3d）和主畫面封面（title3d.js）用同一個模型；shadows＝畫面有沒有開陰影（沒開就顯示假陰影）
+  function makeBot(THREE, K, shadows) {
+    var M = K.M, mesh = K.mesh, mergeParts = K.mergeParts, canvasTex = K.canvasTex, contactMat = K.contactMat, contactTex = K.contactTex;
+    var robot = new THREE.Group(), body = new THREE.Group(); robot.add(body);
+    // 外殼側面：用曲線取樣，上下緣都是圓角（倒角），反光比較柔
+    var V2 = function (x, y) { return new THREE.Vector2(x, y); };
+    var shellProfile = [V2(0, 0.02)].concat(new THREE.SplineCurve([V2(0.3, 0.02), V2(0.34, 0.026), V2(0.358, 0.044), V2(0.365, 0.072), V2(0.363, 0.104),
+                        V2(0.351, 0.132), V2(0.327, 0.148), V2(0.298, 0.153)]).getPoints(18), [V2(0, 0.153)]);
+    var shellMat = M('#24282f', 0.35, { clearcoat: 1, clearcoatRoughness: 0.2 });
+    var shell = mesh(new THREE.LatheGeometry(shellProfile, 80), shellMat); body.add(shell);
+    var lidMat = M('#98c1d9', 0.25, { clearcoat: 1, clearcoatRoughness: 0.1 });
+    var lid = mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.012, 64), lidMat, 0.156); body.add(lid);
+    var ringMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#38bdf8', emissiveIntensity: 1.6 });
+    var ring = new THREE.Mesh(new THREE.TorusGeometry(0.305, 0.006, 8, 96), ringMat); ring.rotation.x = Math.PI / 2; ring.position.y = 0.158; body.add(ring);
+    var lidar = new THREE.Group(); lidar.position.set(0, 0.185, 0.14);
+    lidar.add(mesh(new THREE.CylinderGeometry(0.065, 0.07, 0.05, 32), M('#1f2329', 0.3, { clearcoat: 1 })));
+    var lens = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.014, 0.02), new THREE.MeshBasicMaterial({ color: '#ff3b3b', toneMapped: false })); lens.position.set(0, 0.005, -0.066); lidar.add(lens);
+    var band = new THREE.Mesh(new THREE.CylinderGeometry(0.071, 0.071, 0.012, 32), M('#0f172a', 0.1, { metalness: 0.5 })); band.position.y = 0.005; lidar.add(band);
+    body.add(lidar);
+    var bumper = mesh(new THREE.TorusGeometry(0.362, 0.022, 10, 48, Math.PI * 0.9), M('#3a3f47', 0.6), 0.075);
+    bumper.rotation.x = Math.PI / 2; bumper.rotation.z = Math.PI * 1.05; body.add(bumper);
+    var arrowShape = new THREE.Shape(); arrowShape.moveTo(0, -0.2); arrowShape.lineTo(0.09, -0.06); arrowShape.lineTo(0.035, -0.06);
+    arrowShape.lineTo(0.035, 0.0); arrowShape.lineTo(-0.035, 0.0); arrowShape.lineTo(-0.035, -0.06); arrowShape.lineTo(-0.09, -0.06); arrowShape.lineTo(0, -0.2);
+    var arrow = new THREE.Mesh(new THREE.ShapeGeometry(arrowShape), new THREE.MeshStandardMaterial({ color: '#ffb703', emissive: '#a86b00', emissiveIntensity: 0.6 }));
+    arrow.rotation.x = -Math.PI / 2; arrow.position.set(0, 0.164, -0.07); arrow.scale.setScalar(0.62); body.add(arrow);
+    // LED 臉（表情跟著心情、受損狀態變）
+    var faceCanvas = document.createElement('canvas'); faceCanvas.width = 128; faceCanvas.height = 64;
+    var faceTex = new THREE.CanvasTexture(faceCanvas); faceTex.colorSpace = THREE.SRGBColorSpace;
+    var face = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.13), new THREE.MeshBasicMaterial({ map: faceTex, toneMapped: false }));
+    face.rotation.x = -Math.PI / 2; face.position.set(0, 0.1635, -0.005); body.add(face);
+    var faceKey = '';
+    var fireLight = new THREE.PointLight(0xff7a2a, 0, 2.5, 2); fireLight.position.y = 0.35; robot.add(fireLight);   // 第 4 級起火的火光
+    var robotBlob = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.95), contactMat);   // 畫質「低」關掉陰影時的假陰影
+    robotBlob.rotation.x = -Math.PI / 2; robotBlob.position.y = 0.004; robotBlob.visible = !shadows; robot.add(robotBlob);
+    function drawFace(key) {
+      if (key === faceKey) return; faceKey = key;
+      var g = faceCanvas.getContext('2d'), W = 128, H = 64, col = key === 'hurt' || key === 'dead' ? '#ff6b6b' : '#5ef2ff';
+      g.fillStyle = '#0b1220'; g.fillRect(0, 0, W, H);
+      g.fillStyle = col; g.strokeStyle = col; g.lineWidth = 7; g.lineCap = 'round';
+      function eye(x, kind) {
+        g.beginPath();
+        if (kind === 'happy') { g.arc(x, 40, 14, Math.PI * 1.1, Math.PI * 1.9); g.stroke(); }
+        else if (kind === 'x') { g.moveTo(x - 11, 20); g.lineTo(x + 11, 42); g.moveTo(x + 11, 20); g.lineTo(x - 11, 42); g.stroke(); }
+        else if (kind === 'angry') { g.moveTo(x - 13, 22 + (x < 64 ? -4 : 4)); g.lineTo(x + 13, 22 + (x < 64 ? 4 : -4)); g.stroke(); g.fillRect(x - 9, 30, 18, 14); }
+        else if (kind === 'sad') { g.fillRect(x - 9, 30, 18, 14); g.moveTo(x - 13, 24 + (x < 64 ? 4 : -4)); g.lineTo(x + 13, 24 + (x < 64 ? -4 : 4)); g.stroke(); }
+        else if (kind === 'wide') { g.arc(x, 32, 13, 0, 7); g.fill(); g.fillStyle = '#0b1220'; g.beginPath(); g.arc(x, 32, 5, 0, 7); g.fill(); g.fillStyle = col; }
+        else if (kind === 'cool') { g.fillRect(x - 15, 24, 30, 12); }
+        else if (kind === 'dot') { g.arc(x, 34, 5, 0, 7); g.fill(); }
+        else if (kind === 'swirl') { for (var a = 0; a < 12; a += 0.4) g.lineTo(x + Math.cos(a) * a * 1.1, 32 + Math.sin(a) * a * 1.1); g.lineWidth = 3; g.stroke(); g.lineWidth = 7; }
+        else { g.roundRect ? g.roundRect(x - 10, 18, 20, 28, 8) : g.rect(x - 10, 18, 20, 28); g.fill(); }
+      }
+      var k = { happy: 'happy', angry: 'angry', sad: 'sad', scared: 'wide', cool: 'cool', think: 'dot', hurt: 'swirl', dead: 'x' }[key] || 'n';
+      eye(40, k); eye(88, k);
+      if (key === 'think') { g.beginPath(); g.arc(64, 34, 5, 0, 7); g.fill(); }
+      if (key === 'love') { g.font = '30px sans-serif'; g.textAlign = 'center'; g.fillText('♥', 40, 44); g.fillText('♥', 88, 44); }
+      faceTex.needsUpdate = true;
+    }
+    drawFace('n');
+    // 邊刷：中心轂＋三束扇形刷毛（合併成一個 mesh，轉起來跟以前一樣）
+    var brushGeo = (function () {
+      var list = [], hub = new THREE.Object3D(); list.push([new THREE.CylinderGeometry(0.02, 0.022, 0.012, 12), hub]);
+      for (var i = 0; i < 3; i++) for (var j = 0; j < 7; j++) {
+        var a = i * Math.PI * 2 / 3 + (j - 3) * 0.05, o = new THREE.Object3D(), len = 0.09 + (j % 2) * 0.012;
+        o.position.set(Math.cos(a) * (0.014 + len / 2), -0.002 - (j % 3) * 0.0008, -Math.sin(a) * (0.014 + len / 2)); o.rotation.set(0, a, -0.06);
+        list.push([new THREE.BoxGeometry(len, 0.0022, 0.0022), o]);
+      }
+      return mergeParts(list);
+    })();
+    var brushes = [], bristleMat = M('#9ca3af', 0.8);
+    [-0.2, 0.2].forEach(function (x) {
+      var b = new THREE.Group(); b.position.set(x, 0.012, -0.24);
+      b.add(new THREE.Mesh(brushGeo, bristleMat));
+      body.add(b); brushes.push(b);
+    });
+    // 細部零件（畫質「低」藏起來）：保險桿的縫和橡膠條、上蓋分割線、集塵盒的縫、前輪 → 一個深色 mesh；按鈕、充電接點 → 一個金屬 mesh
+    var robotFine = [], part = function (geo, px, py, pz, rx, ry, rz) { var o = new THREE.Object3D(); o.position.set(px, py, pz); o.rotation.set(rx || 0, ry || 0, rz || 0); return [geo, o]; };
+    var seamList = [
+      part(new THREE.TorusGeometry(0.364, 0.004, 4, 48, Math.PI * 0.9), 0, 0.098, 0, Math.PI / 2, 0, Math.PI * 1.05),    // 保險桿上下的縫
+      part(new THREE.TorusGeometry(0.362, 0.004, 4, 48, Math.PI * 0.9), 0, 0.052, 0, Math.PI / 2, 0, Math.PI * 1.05),
+      part(new THREE.TorusGeometry(0.382, 0.009, 6, 48, Math.PI * 0.86), 0, 0.075, 0, Math.PI / 2, 0, Math.PI * 1.07),   // 橡膠防撞條
+      part(new THREE.TorusGeometry(0.27, 0.0025, 4, 72), 0, 0.1625, 0, Math.PI / 2),                                    // 上蓋的分割線
+      part(new THREE.BoxGeometry(0.51, 0.003, 0.005), 0, 0.1625, 0.085),
+      part(new THREE.TorusGeometry(0.364, 0.003, 4, 24, Math.PI * 0.4), 0, 0.112, 0, Math.PI / 2, 0, Math.PI * 0.3),     // 後面的集塵盒
+      part(new THREE.BoxGeometry(0.1, 0.01, 0.02), 0, 0.142, 0.33),
+      part(new THREE.CylinderGeometry(0.022, 0.022, 0.016, 12), 0, 0.022, -0.25, 0, 0, Math.PI / 2),                     // 前面的萬向輪
+      part(new THREE.CylinderGeometry(0.036, 0.036, 0.008, 12), 0, 0.044, -0.25)
+    ];
+    [0.3, 0.7].forEach(function (k) { var a = Math.PI * k; seamList.push(part(new THREE.BoxGeometry(0.004, 0.075, 0.004), Math.cos(a) * 0.364, 0.074, Math.sin(a) * 0.364)); });
+    var seams = mesh(mergeParts(seamList), M('#0d0f12', 0.7)); seams.castShadow = false; body.add(seams); robotFine.push(seams);
+    var metalBits = mesh(mergeParts([
+      part(new THREE.CylinderGeometry(0.02, 0.021, 0.008, 20), -0.05, 0.164, -0.2), part(new THREE.CylinderGeometry(0.02, 0.021, 0.008, 20), 0.05, 0.164, -0.2),   // 電源鍵、回充鍵
+      part(new THREE.BoxGeometry(0.05, 0.004, 0.026), -0.07, 0.019, -0.28), part(new THREE.BoxGeometry(0.05, 0.004, 0.026), 0.07, 0.019, -0.28)                 // 底下的充電接點
+    ]), M('#c9ced6', 0.25, { metalness: 0.9 })); metalBits.castShadow = false; body.add(metalBits); robotFine.push(metalBits);
+    // 狀態燈：會「呼吸」（loop 裡慢慢變亮變暗）
+    var LED_GREEN = new THREE.Color('#22c55e'), LED_AMBER = new THREE.Color('#f59e0b'), LED_RED = new THREE.Color('#ef4444');
+    var ledMat = new THREE.MeshStandardMaterial({ color: '#22c55e', emissive: '#22c55e', emissiveIntensity: 1 });
+    var statusLed = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.006, 12), ledMat); statusLed.position.set(0, 0.164, -0.25); body.add(statusLed); robotFine.push(statusLed);
+    // 底部的發光燈條（只是自發光材質，不是真的燈）＋地上淡淡的光暈貼圖
+    var glowMat = new THREE.MeshBasicMaterial({ color: '#38bdf8', toneMapped: false, transparent: true, opacity: 0.9 });
+    var underRing = new THREE.Mesh(new THREE.TorusGeometry(0.33, 0.006, 6, 72), glowMat); underRing.rotation.x = Math.PI / 2; underRing.position.y = 0.014; body.add(underRing); robotFine.push(underRing);
+    var glowTex = canvasTex(function (g, S) {
+      var gr = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+      gr.addColorStop(0, 'rgba(56,189,248,0)'); gr.addColorStop(0.5, 'rgba(56,189,248,0)'); gr.addColorStop(0.64, 'rgba(56,189,248,0.9)'); gr.addColorStop(1, 'rgba(56,189,248,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, S, S);
+    }, 128);
+    var floorGlowMat = new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.3, toneMapped: false });
+    var floorGlow = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.1), floorGlowMat); floorGlow.rotation.x = -Math.PI / 2; floorGlow.position.y = 0.005; floorGlow.renderOrder = 3;
+    robot.add(floorGlow); robotFine.push(floorGlow);
+    [-1, 1].forEach(function (s) { var w = mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.04, 20), M('#111', 0.8), 0.06); w.rotation.z = Math.PI / 2; w.position.x = s * 0.28; body.add(w); });
+    var headlight = new THREE.SpotLight(0xfff3d6, 0, 6, 0.6, 0.5, 1.2); headlight.position.set(0, 0.2, -0.2);
+    headlight.target.position.set(0, 0, -2); robot.add(headlight, headlight.target);
+    var robotBlob = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 1.0), new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, depthWrite: false, opacity: 0.9 }));
+    robotBlob.rotation.x = -Math.PI / 2; robotBlob.position.y = 0.0035; robot.add(robotBlob);
+    return { robot: robot, body: body, shell: shell, shellMat: shellMat, lidMat: lidMat, ringMat: ringMat, lidar: lidar, face: face,
+             fireLight: fireLight, robotBlob: robotBlob, drawFace: drawFace, brushes: brushes, robotFine: robotFine, LED_GREEN: LED_GREEN,
+             LED_AMBER: LED_AMBER, LED_RED: LED_RED, ledMat: ledMat, glowMat: glowMat, floorGlow: floorGlow, floorGlowMat: floorGlowMat, headlight: headlight };
+  }
+
   async function make3d(L, host, assets) {
-    var THREE = L.THREE;
+    var THREE = L.THREE, KIT = bot3dKit(THREE), canvasTex = KIT.canvasTex, M = KIT.M, mesh = KIT.mesh, mergeParts = KIT.mergeParts;
+    var contactTex = KIT.contactTex, contactMat = KIT.contactMat;
     host.innerHTML = '';
     var qmode = savedQuality(), quality = qmode === 'auto' ? 'mid' : qmode, Q = QUALITY[quality];   // 自動：從「中」開始
     var renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -270,11 +420,6 @@
 
     // ---------- 程式產生的材質 ----------
     function rnd(seed) { var s = Math.floor(seed) % 2147483647; if (s <= 0) s += 2147483646; return function () { s = s * 16807 % 2147483647; return (s - 1) / 2147483646; }; }
-    function canvasTex(draw, size, repeat, h) {
-      var c = document.createElement('canvas'); c.width = size || 512; c.height = h || c.width; draw(c.getContext('2d'), c.width, c.height);
-      var t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.anisotropy = 8; if (repeat) t.repeat.set(repeat, repeat); return t;
-    }
     function shade(hex, k) {
       var c = new THREE.Color(hex); c.r = Math.min(1, c.r * k); c.g = Math.min(1, c.g * k); c.b = Math.min(1, c.b * k); return '#' + c.getHexString();
     }
@@ -505,11 +650,6 @@
       g.userData.top = { h: sz.y * s * sy, w: w * s, d: depth, key: f[2], seed: f[0] * 31 + f[1] * 7 };   // 桌面高度、寬、深（擺小物用）
       return g;
     }
-    var contactTex = canvasTex(function (g, S) {
-      var gr = g.createRadialGradient(S / 2, S / 2, S * 0.1, S / 2, S / 2, S * 0.5); gr.addColorStop(0, 'rgba(0,0,0,0.35)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
-      g.fillStyle = gr; g.fillRect(0, 0, S, S);
-    }, 64);
-    var contactMat = new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, depthWrite: false });
 
     // ---------- 寵物（Quaternius GLB，有走路動畫）----------
     var petSrc = {}, gltf = new L.GLTFLoader();
@@ -553,8 +693,6 @@
     }
 
     // ---------- 程式產生的小物件 ----------
-    var M = function (c, r, extra) { return new THREE.MeshPhysicalMaterial(Object.assign({ color: c, roughness: r === undefined ? 0.5 : r }, extra || {})); };
-    function mesh(geo, mat, y) { var m = new THREE.Mesh(geo, mat); m.castShadow = true; m.receiveShadow = true; if (y !== undefined) m.position.y = y; return m; }
     function lego(seed) {
       var cols = ['#d62828', '#1d4ed8', '#f4c20d', '#16a34a'], g = new THREE.Group(), mat = M(cols[seed % 4], 0.25, { clearcoat: 0.6 });
       g.add(mesh(new THREE.BoxGeometry(0.18, 0.07, 0.09), mat, 0.035));
@@ -647,18 +785,6 @@
     var dirtMat = M('#6b4f35', 0.95), crumbGeo = new THREE.DodecahedronGeometry(0.035, 0);
     var smudge = canvasTex(function (g, S) { var gr = g.createRadialGradient(S / 2, S / 2, 4, S / 2, S / 2, S / 2); gr.addColorStop(0, 'rgba(90,65,40,.55)'); gr.addColorStop(1, 'rgba(90,65,40,0)'); g.fillStyle = gr; g.fillRect(0, 0, S, S); }, 128);
     var smudgeMat = new THREE.MeshStandardMaterial({ map: smudge, transparent: true, depthWrite: false });
-    // 合併幾何：把好幾個小零件烤成一個 BufferGeometry（少很多 draw call）
-    function mergeParts(list) {          // list: [[geometry, Object3D 的位置／旋轉／縮放], ...]
-      var pos = [], nor = [], n = 0;
-      list.forEach(function (it) {
-        it[1].updateMatrix(); var g = (it[0].index ? it[0].toNonIndexed() : it[0].clone()); g.applyMatrix4(it[1].matrix);
-        pos.push(g.attributes.position.array); nor.push(g.attributes.normal.array); n += g.attributes.position.array.length; g.dispose();
-      });
-      var P = new Float32Array(n), N = new Float32Array(n), o = 0;
-      pos.forEach(function (a, i) { P.set(a, o); N.set(nor[i], o); o += a.length; });
-      var out = new THREE.BufferGeometry(); out.setAttribute('position', new THREE.BufferAttribute(P, 3)); out.setAttribute('normal', new THREE.BufferAttribute(N, 3));
-      out.computeBoundingSphere(); return out;
-    }
     var smudgeGeo = new THREE.PlaneGeometry(0.75, 0.75), crumbCache = {};
     function dirt(seed) {
       var key = seed % 6, g = new THREE.Group();
@@ -682,119 +808,14 @@
       return g;
     }
 
-    // ---------- 笨笨（掃地機器人）：本地座標 −z＝前方。body 裡的零件爆炸時會飛出去 ----------
-    var robot = new THREE.Group(), body = new THREE.Group(); robot.add(body);
-    // 外殼側面：用曲線取樣，上下緣都是圓角（倒角），反光比較柔
-    var V2 = function (x, y) { return new THREE.Vector2(x, y); };
-    var shellProfile = [V2(0, 0.02)].concat(new THREE.SplineCurve([V2(0.3, 0.02), V2(0.34, 0.026), V2(0.358, 0.044), V2(0.365, 0.072), V2(0.363, 0.104),
-                        V2(0.351, 0.132), V2(0.327, 0.148), V2(0.298, 0.153)]).getPoints(18), [V2(0, 0.153)]);
-    var shellMat = M('#24282f', 0.35, { clearcoat: 1, clearcoatRoughness: 0.2 });
-    var shell = mesh(new THREE.LatheGeometry(shellProfile, 80), shellMat); body.add(shell);
-    var lidMat = M('#98c1d9', 0.25, { clearcoat: 1, clearcoatRoughness: 0.1 });
-    var lid = mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.012, 64), lidMat, 0.156); body.add(lid);
-    var ringMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#38bdf8', emissiveIntensity: 1.6 });
-    var ring = new THREE.Mesh(new THREE.TorusGeometry(0.305, 0.006, 8, 96), ringMat); ring.rotation.x = Math.PI / 2; ring.position.y = 0.158; body.add(ring);
-    var lidar = new THREE.Group(); lidar.position.set(0, 0.185, 0.14);
-    lidar.add(mesh(new THREE.CylinderGeometry(0.065, 0.07, 0.05, 32), M('#1f2329', 0.3, { clearcoat: 1 })));
-    var lens = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.014, 0.02), new THREE.MeshBasicMaterial({ color: '#ff3b3b', toneMapped: false })); lens.position.set(0, 0.005, -0.066); lidar.add(lens);
-    var band = new THREE.Mesh(new THREE.CylinderGeometry(0.071, 0.071, 0.012, 32), M('#0f172a', 0.1, { metalness: 0.5 })); band.position.y = 0.005; lidar.add(band);
-    body.add(lidar);
-    var bumper = mesh(new THREE.TorusGeometry(0.362, 0.022, 10, 48, Math.PI * 0.9), M('#3a3f47', 0.6), 0.075);
-    bumper.rotation.x = Math.PI / 2; bumper.rotation.z = Math.PI * 1.05; body.add(bumper);
-    var arrowShape = new THREE.Shape(); arrowShape.moveTo(0, -0.2); arrowShape.lineTo(0.09, -0.06); arrowShape.lineTo(0.035, -0.06);
-    arrowShape.lineTo(0.035, 0.0); arrowShape.lineTo(-0.035, 0.0); arrowShape.lineTo(-0.035, -0.06); arrowShape.lineTo(-0.09, -0.06); arrowShape.lineTo(0, -0.2);
-    var arrow = new THREE.Mesh(new THREE.ShapeGeometry(arrowShape), new THREE.MeshStandardMaterial({ color: '#ffb703', emissive: '#a86b00', emissiveIntensity: 0.6 }));
-    arrow.rotation.x = -Math.PI / 2; arrow.position.set(0, 0.164, -0.07); arrow.scale.setScalar(0.62); body.add(arrow);
-    // LED 臉（表情跟著心情、受損狀態變）
-    var faceCanvas = document.createElement('canvas'); faceCanvas.width = 128; faceCanvas.height = 64;
-    var faceTex = new THREE.CanvasTexture(faceCanvas); faceTex.colorSpace = THREE.SRGBColorSpace;
-    var face = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.13), new THREE.MeshBasicMaterial({ map: faceTex, toneMapped: false }));
-    face.rotation.x = -Math.PI / 2; face.position.set(0, 0.1635, -0.005); body.add(face);
-    var faceKey = '';
-    var fireLight = new THREE.PointLight(0xff7a2a, 0, 2.5, 2); fireLight.position.y = 0.35; robot.add(fireLight);   // 第 4 級起火的火光
-    var robotBlob = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.95), contactMat);   // 畫質「低」關掉陰影時的假陰影
-    robotBlob.rotation.x = -Math.PI / 2; robotBlob.position.y = 0.004; robotBlob.visible = !renderer.shadowMap.enabled; robot.add(robotBlob);
-    function drawFace(key) {
-      if (key === faceKey) return; faceKey = key;
-      var g = faceCanvas.getContext('2d'), W = 128, H = 64, col = key === 'hurt' || key === 'dead' ? '#ff6b6b' : '#5ef2ff';
-      g.fillStyle = '#0b1220'; g.fillRect(0, 0, W, H);
-      g.fillStyle = col; g.strokeStyle = col; g.lineWidth = 7; g.lineCap = 'round';
-      function eye(x, kind) {
-        g.beginPath();
-        if (kind === 'happy') { g.arc(x, 40, 14, Math.PI * 1.1, Math.PI * 1.9); g.stroke(); }
-        else if (kind === 'x') { g.moveTo(x - 11, 20); g.lineTo(x + 11, 42); g.moveTo(x + 11, 20); g.lineTo(x - 11, 42); g.stroke(); }
-        else if (kind === 'angry') { g.moveTo(x - 13, 22 + (x < 64 ? -4 : 4)); g.lineTo(x + 13, 22 + (x < 64 ? 4 : -4)); g.stroke(); g.fillRect(x - 9, 30, 18, 14); }
-        else if (kind === 'sad') { g.fillRect(x - 9, 30, 18, 14); g.moveTo(x - 13, 24 + (x < 64 ? 4 : -4)); g.lineTo(x + 13, 24 + (x < 64 ? -4 : 4)); g.stroke(); }
-        else if (kind === 'wide') { g.arc(x, 32, 13, 0, 7); g.fill(); g.fillStyle = '#0b1220'; g.beginPath(); g.arc(x, 32, 5, 0, 7); g.fill(); g.fillStyle = col; }
-        else if (kind === 'cool') { g.fillRect(x - 15, 24, 30, 12); }
-        else if (kind === 'dot') { g.arc(x, 34, 5, 0, 7); g.fill(); }
-        else if (kind === 'swirl') { for (var a = 0; a < 12; a += 0.4) g.lineTo(x + Math.cos(a) * a * 1.1, 32 + Math.sin(a) * a * 1.1); g.lineWidth = 3; g.stroke(); g.lineWidth = 7; }
-        else { g.roundRect ? g.roundRect(x - 10, 18, 20, 28, 8) : g.rect(x - 10, 18, 20, 28); g.fill(); }
-      }
-      var k = { happy: 'happy', angry: 'angry', sad: 'sad', scared: 'wide', cool: 'cool', think: 'dot', hurt: 'swirl', dead: 'x' }[key] || 'n';
-      eye(40, k); eye(88, k);
-      if (key === 'think') { g.beginPath(); g.arc(64, 34, 5, 0, 7); g.fill(); }
-      if (key === 'love') { g.font = '30px sans-serif'; g.textAlign = 'center'; g.fillText('♥', 40, 44); g.fillText('♥', 88, 44); }
-      faceTex.needsUpdate = true;
-    }
-    drawFace('n');
-    // 邊刷：中心轂＋三束扇形刷毛（合併成一個 mesh，轉起來跟以前一樣）
-    var brushGeo = (function () {
-      var list = [], hub = new THREE.Object3D(); list.push([new THREE.CylinderGeometry(0.02, 0.022, 0.012, 12), hub]);
-      for (var i = 0; i < 3; i++) for (var j = 0; j < 7; j++) {
-        var a = i * Math.PI * 2 / 3 + (j - 3) * 0.05, o = new THREE.Object3D(), len = 0.09 + (j % 2) * 0.012;
-        o.position.set(Math.cos(a) * (0.014 + len / 2), -0.002 - (j % 3) * 0.0008, -Math.sin(a) * (0.014 + len / 2)); o.rotation.set(0, a, -0.06);
-        list.push([new THREE.BoxGeometry(len, 0.0022, 0.0022), o]);
-      }
-      return mergeParts(list);
-    })();
-    var brushes = [], bristleMat = M('#9ca3af', 0.8);
-    [-0.2, 0.2].forEach(function (x) {
-      var b = new THREE.Group(); b.position.set(x, 0.012, -0.24);
-      b.add(new THREE.Mesh(brushGeo, bristleMat));
-      body.add(b); brushes.push(b);
-    });
-    // 細部零件（畫質「低」藏起來）：保險桿的縫和橡膠條、上蓋分割線、集塵盒的縫、前輪 → 一個深色 mesh；按鈕、充電接點 → 一個金屬 mesh
-    var robotFine = [], part = function (geo, px, py, pz, rx, ry, rz) { var o = new THREE.Object3D(); o.position.set(px, py, pz); o.rotation.set(rx || 0, ry || 0, rz || 0); return [geo, o]; };
-    var seamList = [
-      part(new THREE.TorusGeometry(0.364, 0.004, 4, 48, Math.PI * 0.9), 0, 0.098, 0, Math.PI / 2, 0, Math.PI * 1.05),    // 保險桿上下的縫
-      part(new THREE.TorusGeometry(0.362, 0.004, 4, 48, Math.PI * 0.9), 0, 0.052, 0, Math.PI / 2, 0, Math.PI * 1.05),
-      part(new THREE.TorusGeometry(0.382, 0.009, 6, 48, Math.PI * 0.86), 0, 0.075, 0, Math.PI / 2, 0, Math.PI * 1.07),   // 橡膠防撞條
-      part(new THREE.TorusGeometry(0.27, 0.0025, 4, 72), 0, 0.1625, 0, Math.PI / 2),                                    // 上蓋的分割線
-      part(new THREE.BoxGeometry(0.51, 0.003, 0.005), 0, 0.1625, 0.085),
-      part(new THREE.TorusGeometry(0.364, 0.003, 4, 24, Math.PI * 0.4), 0, 0.112, 0, Math.PI / 2, 0, Math.PI * 0.3),     // 後面的集塵盒
-      part(new THREE.BoxGeometry(0.1, 0.01, 0.02), 0, 0.142, 0.33),
-      part(new THREE.CylinderGeometry(0.022, 0.022, 0.016, 12), 0, 0.022, -0.25, 0, 0, Math.PI / 2),                     // 前面的萬向輪
-      part(new THREE.CylinderGeometry(0.036, 0.036, 0.008, 12), 0, 0.044, -0.25)
-    ];
-    [0.3, 0.7].forEach(function (k) { var a = Math.PI * k; seamList.push(part(new THREE.BoxGeometry(0.004, 0.075, 0.004), Math.cos(a) * 0.364, 0.074, Math.sin(a) * 0.364)); });
-    var seams = mesh(mergeParts(seamList), M('#0d0f12', 0.7)); seams.castShadow = false; body.add(seams); robotFine.push(seams);
-    var metalBits = mesh(mergeParts([
-      part(new THREE.CylinderGeometry(0.02, 0.021, 0.008, 20), -0.05, 0.164, -0.2), part(new THREE.CylinderGeometry(0.02, 0.021, 0.008, 20), 0.05, 0.164, -0.2),   // 電源鍵、回充鍵
-      part(new THREE.BoxGeometry(0.05, 0.004, 0.026), -0.07, 0.019, -0.28), part(new THREE.BoxGeometry(0.05, 0.004, 0.026), 0.07, 0.019, -0.28)                 // 底下的充電接點
-    ]), M('#c9ced6', 0.25, { metalness: 0.9 })); metalBits.castShadow = false; body.add(metalBits); robotFine.push(metalBits);
-    // 狀態燈：會「呼吸」（loop 裡慢慢變亮變暗）
-    var LED_GREEN = new THREE.Color('#22c55e'), LED_AMBER = new THREE.Color('#f59e0b'), LED_RED = new THREE.Color('#ef4444');
-    var ledMat = new THREE.MeshStandardMaterial({ color: '#22c55e', emissive: '#22c55e', emissiveIntensity: 1 });
-    var statusLed = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.006, 12), ledMat); statusLed.position.set(0, 0.164, -0.25); body.add(statusLed); robotFine.push(statusLed);
-    // 底部的發光燈條（只是自發光材質，不是真的燈）＋地上淡淡的光暈貼圖
-    var glowMat = new THREE.MeshBasicMaterial({ color: '#38bdf8', toneMapped: false, transparent: true, opacity: 0.9 });
-    var underRing = new THREE.Mesh(new THREE.TorusGeometry(0.33, 0.006, 6, 72), glowMat); underRing.rotation.x = Math.PI / 2; underRing.position.y = 0.014; body.add(underRing); robotFine.push(underRing);
-    var glowTex = canvasTex(function (g, S) {
-      var gr = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
-      gr.addColorStop(0, 'rgba(56,189,248,0)'); gr.addColorStop(0.5, 'rgba(56,189,248,0)'); gr.addColorStop(0.64, 'rgba(56,189,248,0.9)'); gr.addColorStop(1, 'rgba(56,189,248,0)');
-      g.fillStyle = gr; g.fillRect(0, 0, S, S);
-    }, 128);
-    var floorGlowMat = new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.3, toneMapped: false });
-    var floorGlow = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.1), floorGlowMat); floorGlow.rotation.x = -Math.PI / 2; floorGlow.position.y = 0.005; floorGlow.renderOrder = 3;
-    robot.add(floorGlow); robotFine.push(floorGlow);
-    [-1, 1].forEach(function (s) { var w = mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.04, 20), M('#111', 0.8), 0.06); w.rotation.z = Math.PI / 2; w.position.x = s * 0.28; body.add(w); });
-    var headlight = new THREE.SpotLight(0xfff3d6, 0, 6, 0.6, 0.5, 1.2); headlight.position.set(0, 0.2, -0.2);
-    headlight.target.position.set(0, 0, -2); robot.add(headlight, headlight.target);
+    // ---------- 笨笨：模型在 makeBot（主畫面封面 title3d.js 也用同一個）----------
+    var RB = makeBot(THREE, KIT, renderer.shadowMap.enabled);
+    var robot = RB.robot, body = RB.body, shell = RB.shell, shellMat = RB.shellMat, lidMat = RB.lidMat, ringMat = RB.ringMat, lidar = RB.lidar,
+        fireLight = RB.fireLight, robotBlob = RB.robotBlob, drawFace = RB.drawFace, brushes = RB.brushes, robotFine = RB.robotFine,
+        LED_GREEN = RB.LED_GREEN, LED_AMBER = RB.LED_AMBER, LED_RED = RB.LED_RED, ledMat = RB.ledMat, glowMat = RB.glowMat, floorGlow = RB.floorGlow,
+        floorGlowMat = RB.floorGlowMat, headlight = RB.headlight, face = RB.face;
     scene.add(robot);
     var PARTS = body.children.slice();
-    var robotBlob = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 1.0), new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, depthWrite: false, opacity: 0.9 }));
-    robotBlob.rotation.x = -Math.PI / 2; robotBlob.position.y = 0.0035; robot.add(robotBlob);
     PARTS.forEach(function (p) { p.userData.home = { pos: p.position.clone(), quat: p.quaternion.clone() }; });
     function spriteTex(text) {
       return canvasTex(function (g, S) {
