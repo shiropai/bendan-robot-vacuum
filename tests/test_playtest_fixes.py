@@ -152,7 +152,56 @@ def test_hideui_focus_recovery_and_showui_escape_hatch():
 
 
 def test_fullscreen_css_fallback_and_meme_height():
-    # v10 拿掉了 bd-fs 的 CSS 滿版版面（遊戲本來就開在獨立的全畫面視窗），全螢幕只用瀏覽器的 Fullscreen API
     assert "root.requestFullscreen" in widget_mode.GAME_JS
+    assert "root.classList.add('bd-fullview')" in widget_mode.GAME_JS
     assert "if (root.classList.contains('bd-menu-open')) { menu(false); return; }" in widget_mode.GAME_JS
     assert "memeSpr.position.y = 0.78;" in SCENE3D_JS
+
+
+# ---------- 6. 第 4–10 關解鎖、返回選單按鈕可用性與彈出／拉回 3D 修復 ----------
+
+def test_levels_4_to_10_unlocked_and_playable(tmp_path):
+    from bendan.gameplay.progress import Progress
+    p = Progress(path=tmp_path / "p.json", unlock_all=False)
+    for lid in range(4, 11):
+        assert p.is_unlocked(lid), f"Level {lid} should be unlocked without clearing prior levels"
+
+    pytest.importorskip("ipywidgets")
+    ui = widget_mode.WidgetGame(level=1, mode="silly", tick=0.5, progress=p, seed=1, tts=False)
+    try:
+        ui.dd_level.value = 4
+        ui._on_start()
+        assert ui.on_title is False
+        assert ui.session.game.level_id == 4
+    finally:
+        ui.quit()
+
+
+def test_returning_to_title_keeps_all_menu_buttons_enabled(tmp_path):
+    from bendan.gameplay.progress import Progress
+    pytest.importorskip("ipywidgets")
+    p = Progress(path=tmp_path / "p.json", unlock_all=True)
+    ui = widget_mode.WidgetGame(level=1, mode="silly", tick=0.5, progress=p, seed=1, tts=False)
+    try:
+        ui._on_start()
+        assert ui.on_title is False
+        ui._on_back()
+        assert ui.on_title is True
+        for btn in (ui.btn_play, ui.btn_test, ui.btn_settings, ui.btn_quit):
+            assert btn.disabled is False
+        assert ui.btn_settings.value is False
+        assert ui.btn_test.value is False
+    finally:
+        ui.quit()
+
+
+def test_popout_dock_resume_loop_and_ui_polish():
+    title3d_js = (ROOT / "bendan" / "ui" / "title3d.js").read_text(encoding="utf-8")
+    assert "resumeLoop: resumeLoop" in SCENE3D_JS
+    assert "root.__bendan3d.resumeLoop()" in widget_mode.GAME_JS
+    assert "win.setTimeout(done, 1500);" in title3d_js
+    assert "if (cover3d) { cover3d.setPaused(true); cover3d.setPaused(false); }" in title3d_js
+    assert ".bd-pill:active{animation:bdImpact .22s ease-out" in widget_mode.GAME_CSS
+    assert ".bd-ttsbtn.mod-active{" in widget_mode.GAME_CSS
+    assert "overflow-x:hidden!important" in widget_mode.GAME_CSS
+    assert "top:54%" in widget_mode.GAME_CSS

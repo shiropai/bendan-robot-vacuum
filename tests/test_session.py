@@ -107,7 +107,7 @@ def test_slash_commands(session_factory, progress):
     assert handle_slash(s, "/next")["changed"] and s.game.level_id == 5
     assert handle_slash(s, "/level daily")["changed"] and s.game.level_id == "daily"
     progress.unlock_all = False
-    out = handle_slash(s, "/level 6")
+    out = handle_slash(s, "/level 3")
     assert not out["changed"] and "🔒" in out["say"]
     assert "成就" in handle_slash(s, "/achievements")["html"]
 
