@@ -46,7 +46,7 @@ class Progress:
         return self.level(level_id).get("stars", 0)
 
     def is_unlocked(self, level_id):
-        if self.unlock_all or not isinstance(level_id, int) or level_id <= 1:
+        if self.unlock_all or not isinstance(level_id, int) or level_id <= 1 or level_id >= 4:
             return True
         prev = CAMPAIGN[CAMPAIGN.index(level_id) - 1] if level_id in CAMPAIGN else level_id - 1
         return self.level(prev).get("clears", 0) > 0
