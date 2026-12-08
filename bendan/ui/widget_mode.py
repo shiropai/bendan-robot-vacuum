@@ -96,18 +96,44 @@ def session_acts(s, tracker, thinking=False):
                           level=g.level_id)
 
 
+# 主畫面選單的角色插入（cut-in）：按鈕代號（Python 替按鈕加 class bd-cut-<代號>）、笨笨的表情（scene3d.js 的 drawFace）、台詞
+CUTIN = (
+    ("play", "cool", "出發！今天也要把地板掃乾淨……大概。"),
+    ("test", "scared", "考試？我、我有準備喔！"),
+    ("settings", "think", "要幫我換腦袋嗎？會痛嗎？"),
+    ("quit", "sad", "你要走了嗎……我會乖乖待在充電座等你。"),
+)
+
+
+def cutin_html():
+    """選單按鈕被指到時從右邊甩進來的紅黑面板（開關、換台詞由 title3d.js 處理）。
+
+    「窗」（.bd-cutin-shot）在有 3D 封面時是透明的，title3d.js 用同一個 renderer 在那一塊畫笨笨的特寫；
+    沒有 3D（畫質低、退回靜態封面）時窗裡是 CSS 畫的笨笨，表情跟著 data-face 換。
+    """
+    lines = "".join(f"<div class='bd-cutin-line' data-who='{who}' data-face='{face}'><span>{html.escape(text)}</span></div>"
+                    for who, face, text in CUTIN)
+    return ("<div class='bd-cutin' aria-hidden='true'><div class='bd-cutin-band'></div>"
+            "<div class='bd-cutin-shot'><div class='bd-cutin-bot'><i></i><i></i></div></div>"
+            f"{lines}</div>")
+
+
 def cover_html():
-    """主畫面的封面：插畫（沒有字）＋用 HTML 疊上去的大標題，右下角是版本號。沒有圖檔時用漸層背景。"""
+    """主畫面的封面（X3 豪華版）：3D 封面畫布（title3d.js）＋ Persona 風的斜切大標題＋角色插入面板，右下角是版本號。
+
+    封面插畫 cover.jpg 一直墊在最底下：3D 第一張畫好才把畫布淡入；畫質「低」、畫質「自動」但這台電腦畫得太慢、
+    不支援 WebGL、CDN 載不到、或系統設定「減少動態效果」時畫布保持透明，看到的就是這張靜態封面。沒有圖檔時用漸層背景。
+    """
     if COVER.exists():
         bg = f"url(data:image/jpeg;base64,{base64.b64encode(COVER.read_bytes()).decode()})"
     else:
         bg = "linear-gradient(135deg,#0f4c5c,#e36414)"
     return (f"<div class='bd-cover' style=\"background-image:{bg}\">"
-            "<div class='bd-cover-shade'></div>"
+            "<div class='bd-cover-3d'></div><div class='bd-cover-shade'></div>"
             "<div class='bd-cover-title'><div class='bd-cover-sub'>笨笨</div>"
             "<div class='bd-cover-main'>掃地機</div>"
             "<div class='bd-cover-tag'>用嘴巴指揮掃地機器人：它會聽話……大概吧！</div></div>"
-            f"<div class='bd-version'>{VERSION}</div></div>")
+            f"{cutin_html()}<div class='bd-version'>{VERSION}</div></div>")
 
 
 LAUNCH_HTML = (
@@ -166,6 +192,9 @@ STT_EXECUTOR = ThreadPoolExecutor(max_workers=1)     # 語音辨識另外一條�
 # 3D 用的 Three.js（鎖定版本、ESM；第一次切到 3D 時才下載，約 750 KB）。3D 場景的程式在 scene3d.js
 THREE_BASE = "https://cdn.jsdelivr.net/npm/three@0.160.0"
 SCENE3D_JS = (Path(__file__).with_name("scene3d.js")).read_text(encoding="utf-8")
+# 主畫面的 3D 封面（笨笨用 scene3d.js 的 makeBot，所以要接在 scene3d.js 後面）
+TITLE3D_PATH = Path(__file__).with_name("title3d.js")
+TITLE3D_JS = TITLE3D_PATH.read_text(encoding="utf-8")
 
 MIC_HELP = (
     "🎤 <b>瀏覽器不給麥克風權限</b>：課程 JupyterHub 是 http（不是 https），Chrome 只在安全連線開放麥克風。<br>"
@@ -202,32 +231,104 @@ GAME_CSS = """
 .bendan-game:fullscreen{max-width:none;background:#0f1d2b}
 body.bendan-popup-body{margin:0;overflow:hidden!important;background:#0f1d2b!important;position:static!important}
 .bd-titlescreen,.bd-gamescreen{position:absolute!important;inset:0;margin:0!important;width:auto!important;height:auto!important}
-/* ---------- 主畫面 ---------- */
+/* ---------- 主畫面（X3 豪華版）：3D 霓虹封面（title3d.js）＋ Persona 風的紅黑斜切選單 ---------- */
 .bd-coverbox{position:absolute!important;inset:0;margin:0!important;width:100%!important;height:100%!important}
 .bd-coverbox>div,.bd-cover{width:100%;height:100%}
-.bd-cover{position:relative;background-size:cover;background-position:center}
-.bd-cover-shade{position:absolute;inset:0;background:linear-gradient(90deg,rgba(0,0,0,.55) 0%,rgba(0,0,0,.18) 40%,rgba(0,0,0,0) 62%)}
-.bd-cover-title{position:absolute;left:5%;top:6%;line-height:1}
-.bd-cover-sub{font-size:max(26px,6.4cqw);font-weight:900;color:#fff;letter-spacing:4px;
-  -webkit-text-stroke:max(2px,.3cqw) #1d1d1d;paint-order:stroke fill;filter:drop-shadow(0 4px 0 rgba(0,0,0,.45))}
-.bd-cover-main{font-size:max(48px,12.5cqw);font-weight:900;letter-spacing:2px;margin-top:-.4cqw;
-  background:linear-gradient(180deg,#fff27a 0%,#ffd000 38%,#ff8a00 72%,#ff5a00 100%);-webkit-background-clip:text;background-clip:text;color:transparent;
-  filter:drop-shadow(3px 0 0 #fff) drop-shadow(-3px 0 0 #fff) drop-shadow(0 3px 0 #fff) drop-shadow(0 -3px 0 #fff)
-    drop-shadow(0 6px 0 #7a2e00) drop-shadow(0 10px 18px rgba(0,0,0,.45))}
-.bd-cover-tag{margin-top:1cqw;font-size:max(12px,1.5cqw);font-weight:800;color:#fff;text-shadow:0 2px 4px rgba(0,0,0,.7)}
+.bd-cover{position:relative;overflow:hidden;background-color:#04070d;background-size:cover;background-position:center}
+.bd-cover-3d{position:absolute;inset:0;opacity:0;transition:opacity .9s ease}
+.bd-cover-3d canvas,.bd-go-cam canvas{width:100%!important;height:100%!important;display:block}
+.bd-cover-3d-on .bd-cover-3d{opacity:1}
+.bd-cover-shade{position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(90deg,rgba(0,0,0,.7) 0%,rgba(0,0,0,.25) 38%,rgba(0,0,0,0) 60%)}
+.bd-cover-title{position:absolute;left:4.5%;top:6%;line-height:1;transform:rotate(-5deg);transform-origin:left top;
+  animation:bdTitleIn .6s cubic-bezier(.2,1.5,.4,1) backwards}
+.bd-cover-sub{display:inline-block;padding:.08em .4em .12em;font-size:max(22px,min(4.6cqw,8cqh));font-weight:900;color:#fff;letter-spacing:6px;
+  background:#e60012;transform:skewX(-14deg);box-shadow:max(4px,.5cqw) max(4px,.5cqw) 0 #0b0b0b}
+.bd-cover-main{position:relative;isolation:isolate;width:max-content;margin:-.04em 0 0 .3em;padding:0 .2em .04em .12em;
+  font-size:max(46px,min(11cqw,19cqh));font-weight:900;font-style:italic;letter-spacing:2px;color:#fff;
+  -webkit-text-stroke:max(1px,.18cqw) #0b0b0b;paint-order:stroke fill;
+  text-shadow:0 0 .05em #22e5ff,0 0 .18em rgba(34,229,255,.85),0 0 .45em rgba(34,229,255,.5)}
+.bd-cover-main::before{content:'';position:absolute;inset:.1em -.04em .02em;z-index:-1;background:#0b0b0b;transform:skewX(-14deg);
+  box-shadow:.09em .07em 0 #e60012}
+.bd-cover-tag{display:inline-block;margin:1cqw 0 0 1.6cqw;padding:.3em .8em;font-size:max(12px,min(1.45cqw,2.6cqh));font-weight:800;color:#0b0b0b;
+  background:#fff;transform:skewX(-14deg);box-shadow:max(3px,.35cqw) max(3px,.35cqw) 0 #e60012}
 .bd-version{position:absolute;right:1.6%;bottom:2%;font-size:12px;font-weight:700;color:rgba(255,255,255,.85);text-shadow:0 1px 3px #000}
-.bd-menucol{position:absolute!important;left:5.5%;top:47%;width:min(300px,27%)!important;margin:0!important;z-index:3;gap:max(10px,2.2cqh)}
-.bd-pill{width:100%!important;height:auto!important;margin:0!important;padding:max(8px,1.7cqh) 0!important;border-radius:999px!important;
-  font-size:max(16px,2.3cqw)!important;font-weight:900!important;color:#fff!important;letter-spacing:2px;line-height:1.2!important;
-  border:3px solid rgba(255,255,255,.9)!important;cursor:pointer;text-shadow:0 2px 0 rgba(0,0,0,.25);
-  box-shadow:inset 0 -6px 0 rgba(0,0,0,.18),inset 0 4px 0 rgba(255,255,255,.35),0 6px 14px rgba(0,0,0,.35)!important}
-.bd-pill:hover{filter:brightness(1.07);transform:translateY(-1px)}
-.bd-pill:active{transform:translateY(2px)}
-.bd-pill-green{background:linear-gradient(180deg,#8be26a,#3fa535)!important}
-.bd-pill-yellow{background:linear-gradient(180deg,#ffe680,#f2b200)!important;color:#5a3d00!important;text-shadow:none}
-.bd-pill-orange{background:linear-gradient(180deg,#ffbd6e,#ef7a1a)!important}
-.bd-pill-red{background:linear-gradient(180deg,#ff8a8a,#d63a3a)!important}
-.bd-pill.mod-active{outline:4px solid #fff;outline-offset:2px}
+.bd-menucol{position:absolute!important;left:5%;top:47%;width:min(320px,29%)!important;margin:0!important;z-index:3;gap:max(12px,2.4cqh);
+  overflow:visible!important}
+.bd-pill{width:100%!important;height:auto!important;margin:0!important;padding:max(8px,1.6cqh) 0 max(8px,1.6cqh) 1.3em!important;
+  border:0!important;border-radius:0!important;text-align:left!important;cursor:pointer;
+  font-size:max(16px,2.3cqw)!important;font-weight:900!important;font-style:italic;color:#fff!important;letter-spacing:3px;line-height:1.2!important;
+  background:linear-gradient(105deg,#e60012 0 9%,#0b0b0b 9% 100%)!important;box-shadow:max(4px,.45cqw) max(4px,.45cqw) 0 #e60012!important;
+  transform:skewX(-14deg);transform-origin:left center;
+  transition:transform .16s cubic-bezier(.3,1.7,.5,1),color .08s,box-shadow .08s;
+  animation:bdSlamIn .5s cubic-bezier(.2,1.4,.4,1) backwards}
+.bd-menucol>.bd-pill:nth-child(2){animation-delay:.07s}
+.bd-menucol>.bd-pill:nth-child(3){animation-delay:.14s}
+.bd-menucol>.bd-pill:nth-child(4){animation-delay:.21s}
+.bd-pill-main{background:linear-gradient(105deg,#0b0b0b 0 9%,#e60012 9% 100%)!important;box-shadow:max(4px,.45cqw) max(4px,.45cqw) 0 #0b0b0b!important}
+.bd-pill:hover,.bd-pill.mod-active{transform:translateX(.35em) scale(1.08) rotate(-3deg) skewX(-14deg);color:#e60012!important;
+  background:linear-gradient(105deg,#e60012 0 9%,#fff 9% 100%)!important;box-shadow:max(5px,.6cqw) max(5px,.6cqw) 0 #0b0b0b!important}
+.bd-pill:active{animation:bdSlamIn .5s cubic-bezier(.2,1.4,.4,1) backwards,bdImpact .22s ease-out;filter:brightness(1.2)}
+@keyframes bdSlamIn{0%{opacity:0;transform:translateX(-130%) skewX(-30deg)}65%{opacity:1;transform:translateX(5%) skewX(-8deg)}
+  100%{transform:skewX(-14deg)}}
+@keyframes bdImpact{0%{transform:translateX(.2em) scale(.9) skewX(-14deg)}
+  45%{transform:translateX(.55em) scale(1.13) rotate(-5deg) skewX(-18deg);box-shadow:0 0 0 max(3px,.4cqw) #fff,max(8px,.9cqw) max(8px,.9cqw) 0 #0b0b0b}
+  100%{transform:translateX(.35em) scale(1.08) rotate(-3deg) skewX(-14deg)}}
+@keyframes bdTitleIn{0%{opacity:0;transform:translateX(-40%) rotate(-12deg) scale(1.3)}70%{opacity:1;transform:translateX(2%) rotate(-4deg) scale(.98)}
+  100%{transform:rotate(-5deg)}}
+/* ---------- 角色插入（cut-in）：選單按鈕被指到時右邊甩進紅黑面板；有 3D 時「窗」是透明的，title3d.js 在那一塊畫笨笨特寫 ---------- */
+.bd-cutin{position:absolute;right:0;top:9%;width:44%;height:70%;z-index:2;pointer-events:none;
+  transform:translateX(115%);visibility:hidden;transition:transform .2s cubic-bezier(.5,0,.9,.5),visibility 0s .2s}
+.bd-cutin.on{transform:none;visibility:visible;transition:transform .32s cubic-bezier(.2,1.35,.4,1),visibility 0s}
+.bd-cutin-band{position:absolute;left:5%;width:18%;top:6%;bottom:14%;background:#e60012;transform:skewX(-12deg);
+  box-shadow:calc(-1 * max(6px,1cqw)) max(6px,1cqw) 0 #0b0b0b}
+.bd-cutin-shot{position:absolute;left:16%;right:4%;top:0;bottom:31%;overflow:hidden;border:max(4px,.5cqw) solid #0b0b0b;
+  background:radial-gradient(circle at 50% 62%,#5a0010,#0b0b0b 72%);
+  box-shadow:max(6px,.8cqw) max(6px,.8cqw) 0 #e60012,max(9px,1.2cqw) max(9px,1.2cqw) 0 #fff}
+.bd-cutin-shot::before{content:'';position:absolute;left:-22%;top:-5%;bottom:-5%;width:30%;background:#0b0b0b;transform:skewX(-14deg);z-index:1}
+.bd-cutin-3d.on .bd-cutin-shot{background:transparent}
+.bd-cutin-3d .bd-cutin-bot{display:none}
+.bd-cutin-bot{position:absolute;left:54%;top:58%;width:52%;aspect-ratio:1;transform:translate(-50%,-50%) scaleY(.62);border-radius:50%;
+  background:radial-gradient(circle,#98c1d9 0 58%,#22e5ff 59% 61%,#24282f 62%);box-shadow:0 0 2cqw rgba(34,229,255,.55)}
+.bd-cutin-bot::before{content:'';position:absolute;left:27%;right:27%;top:35%;height:30%;border-radius:12%;background:#0b1220}
+.bd-cutin-bot i{position:absolute;top:41%;width:8%;height:17%;border-radius:30%;background:#5ef2ff;transition:all .15s}
+.bd-cutin-bot i:first-child{left:36%}
+.bd-cutin-bot i:last-child{right:36%}
+.bd-cutin[data-face=cool] .bd-cutin-bot i{top:45%;width:13%;height:7%;border-radius:2px}
+.bd-cutin[data-face=scared] .bd-cutin-bot i{top:39%;width:11%;height:21%;border-radius:50%;box-shadow:inset 0 0 0 max(2px,.35cqw) #5ef2ff,inset 0 0 0 9cqw #0b1220}
+.bd-cutin[data-face=think] .bd-cutin-bot i{top:47%;width:5%;height:8%;border-radius:50%}
+.bd-cutin[data-face=sad] .bd-cutin-bot i{top:47%;height:10%;border-radius:0 0 50% 50%}
+.bd-cutin-line{position:absolute;left:2%;right:8%;bottom:5%;padding:.55em .9em;font-size:max(14px,min(1.9cqw,3.4cqh));font-weight:900;
+  line-height:1.35;color:#fff;background:#0b0b0b;transform:skewX(-12deg);box-shadow:max(4px,.5cqw) max(4px,.5cqw) 0 #fff;
+  opacity:0;transition:opacity .15s}
+.bd-cutin-line>span{display:inline-block;transform:skewX(12deg)}
+.bd-cutin-line.on{opacity:1;animation:bdCutLine .3s cubic-bezier(.2,1.4,.4,1)}
+@keyframes bdCutLine{0%{opacity:0;transform:translateX(16%) skewX(-26deg)}100%{opacity:1;transform:skewX(-12deg)}}
+/* ---------- 按「🎮 遊戲」的轉場：title3d.js 疊在舞台最上層的純視覺覆蓋層（Python 照常切畫面，覆蓋層的動畫跑完才拿掉） ---------- */
+.bd-go{position:absolute;inset:0;z-index:50;pointer-events:none;overflow:hidden;animation:bdGoOut 1.2s linear forwards}
+.bd-go>div{position:absolute;pointer-events:none}
+.bd-go-bg{inset:0;background:repeating-linear-gradient(115deg,#0b0b0b 0 7%,#2a0006 7% 8%)}
+.bd-go-cam{inset:0}
+.bd-go-slash{left:-25%;right:-25%;top:40%;height:20%;background:#e60012;transform-origin:left center;transform:rotate(-14deg) scaleX(0);
+  box-shadow:0 max(8px,1.2cqw) 0 #0b0b0b,0 calc(-1 * max(8px,1.2cqw)) 0 #fff;animation:bdGoSlash .55s .06s cubic-bezier(.7,0,.2,1) forwards}
+.bd-go-flash{inset:0;background:#ff1f3d;animation:bdGoFlash .4s ease-out forwards}
+.bd-go .bd-go-shard{position:absolute!important;margin:0!important;pointer-events:none;
+  animation:bdGoShardA .75s cubic-bezier(.4,0,.9,.6) calc(var(--i) * 35ms) forwards!important}
+.bd-go .bd-go-shard-a{clip-path:polygon(0 0,58% 0,44% 100%,0 100%)}
+.bd-go .bd-go-shard-b{clip-path:polygon(58% 0,100% 0,100% 100%,44% 100%);animation-name:bdGoShardB!important}
+@keyframes bdGoOut{0%,82%{opacity:1}100%{opacity:0}}
+@keyframes bdGoFlash{0%{opacity:1}100%{opacity:0}}
+@keyframes bdGoSlash{0%{transform:rotate(-14deg) scaleX(0)}55%{transform:rotate(-14deg) scaleX(1)}
+  100%{transform:rotate(-14deg) translateX(130%) scaleX(1)}}
+@keyframes bdGoShardA{0%{transform:skewX(-14deg)}
+  100%{transform:translate(-55cqw,calc(var(--i) * -12cqh + 8cqh)) rotate(-48deg) skewX(-14deg);opacity:0}}
+@keyframes bdGoShardB{0%{transform:skewX(-14deg)}
+  100%{transform:translate(95cqw,calc(var(--i) * 14cqh - 30cqh)) rotate(36deg) skewX(-14deg);opacity:0}}
+@media (prefers-reduced-motion: reduce){
+  .bd-pill,.bd-pill:active,.bd-cover-title,.bd-cutin-line.on{animation:none!important}
+  .bd-pill,.bd-cover-3d{transition:none!important}
+  .bd-cutin,.bd-cutin.on{transform:none;opacity:0;transition:opacity .25s,visibility 0s .25s}   /* 角色插入不甩進來，只淡入淡出 */
+  .bd-cutin.on{opacity:1;transition:opacity .25s,visibility 0s}}
 .bd-panel{position:absolute!important;right:4%;top:6%;bottom:6%;width:min(560px,54%)!important;margin:0!important;z-index:4;
   overflow:auto!important;background:rgba(255,255,255,.97);border-radius:18px;padding:14px 18px!important;
   box-shadow:0 10px 30px rgba(0,0,0,.4);gap:8px;color:#222}
@@ -932,15 +1033,19 @@ var tries = 0;
   botSync();
 
 /*SCENE3D*/
-  
+/*TITLE3D*/
 })();
 """
 
 
+def _js_code():
+    """遊戲前端的完整 JS：GAME_JS 裡面接上 3D 遊戲畫面（scene3d.js）和主畫面封面（title3d.js）。"""
+    return ("var MIC_HELP = " + json.dumps(MIC_HELP) + ";\nvar THREE_BASE = " + json.dumps(THREE_BASE) + ";\n"
+            + GAME_JS.replace("/*SCENE3D*/", SCENE3D_JS).replace("/*TITLE3D*/", TITLE3D_JS))
+
+
 def _js_loader():
-    code = ("var MIC_HELP = " + json.dumps(MIC_HELP) + ";\nvar THREE_BASE = " + json.dumps(THREE_BASE) + ";\n"
-            + GAME_JS.replace("/*SCENE3D*/", SCENE3D_JS))
-    handler = "new Function('el', " + json.dumps(code) + ")(this)"
+    handler = "new Function('el', " + json.dumps(_js_code()) + ")(this)"
     return (f"<style>{GAME_CSS}</style><div class='bd-toast'></div>"
             "<button class='bd-showui' data-act='showui' title='恢復介面（快捷鍵 H）'>👁️ 顯示介面 (H)</button>"
             f"<img src='data:,' alt='' style='display:none' onerror=\"{html.escape(handler, quote=True)}\">")
@@ -991,10 +1096,12 @@ class WidgetGame:
         self.launch = H("bd-launch", LAUNCH_HTML)
         # ---- 主畫面 ----
         self.cover = H("bd-coverbox", cover_html())
-        self.btn_play = self._pill("🎮 遊戲", "green", "開始玩選好的關卡（關卡、模型在 ⚙️ 設定）")
-        self.btn_test = self._pill("🧪 測試", "yellow", "讓三個模型自己跑同一套題目，比較 AI 的能力", toggle=True)
-        self.btn_settings = self._pill("⚙️ 設定", "orange", "選關、選模型、畫質、聲音", toggle=True)
-        self.btn_quit = self._pill("結束", "red", "關掉遊戲")
+        self.btn_play = self._pill("🎮 遊戲", "main", "開始玩選好的關卡（關卡、模型在 ⚙️ 設定）")
+        self.btn_test = self._pill("🧪 測試", "sub", "讓三個模型自己跑同一套題目，比較 AI 的能力", toggle=True)
+        self.btn_settings = self._pill("⚙️ 設定", "sub", "選關、選模型、畫質、聲音", toggle=True)
+        self.btn_quit = self._pill("結束", "sub", "關掉遊戲")
+        for btn, (who, _face, _line) in zip((self.btn_play, self.btn_test, self.btn_settings, self.btn_quit), CUTIN):
+            btn.add_class(f"bd-cut-{who}")            # 前端（title3d.js）看這個 class 決定角色插入的台詞，按 play 播轉場
         self.btn_start = self.btn_play                # 舊名字（測試、Notebook 範例用）
         self.dd_level = W.Dropdown(options=self._level_options(), value=level, description="🗺️ 關卡",
                                    style={"description_width": "64px"}, layout=W.Layout(width="100%"))
@@ -1103,11 +1210,12 @@ class WidgetGame:
             w.add_class(cls)
         return w
 
-    def _pill(self, text, color, tip, toggle=False):
+    def _pill(self, text, kind, tip, toggle=False):
+        """主畫面的 Persona 風按鈕：kind＝main（紅底，主要動作）或 sub（黑底紅色斜切色塊）。"""
         W = self.W
         w = (W.ToggleButton if toggle else W.Button)(description=text, tooltip=tip)
         w.add_class("bd-pill")
-        w.add_class(f"bd-pill-{color}")
+        w.add_class(f"bd-pill-{kind}")
         return w
 
     def _talk(self, text):
@@ -1372,6 +1480,8 @@ class WidgetGame:
     def _show_title(self, on):
         self.on_title = on
         self.title_screen.layout.display = "flex" if on else "none"
+        # 前端的 3D 封面（title3d.js）看這個 class：拿掉就停掉動畫、釋放 WebGL，加回來再建；結束遊戲後不再加回來
+        (self.cover.add_class if on and not self.closed else self.cover.remove_class)("bd-cover-live")
         self.game_screen.layout.display = "none" if on else "flex"
         if on:
             self._close_extra()
@@ -1580,6 +1690,7 @@ class WidgetGame:
         self.alive.clear()
         self._wake_up()
         self.closed = True
+        self.cover.remove_class("bd-cover-live")      # 遊戲結束：封面停在靜態圖，不再佔著 GPU
         for w in self._controls:
             w.disabled = True
         self.say = "遊戲結束，謝謝遊玩！（重新執行這一格就能再玩）"
