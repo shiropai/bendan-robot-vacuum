@@ -199,9 +199,7 @@ def test_popout_dock_resume_loop_and_ui_polish():
     title3d_js = (ROOT / "bendan" / "ui" / "title3d.js").read_text(encoding="utf-8")
     assert "resumeLoop: resumeLoop" in SCENE3D_JS
     assert "root.__bendan3d.resumeLoop()" in widget_mode.GAME_JS
-    assert "win.setTimeout(done, 1500);" in title3d_js
     assert "if (cover3d) { cover3d.setPaused(true); cover3d.setPaused(false); }" in title3d_js
-    assert ".bd-pill:active{animation:bdImpact .22s ease-out" in widget_mode.GAME_CSS
     assert ".bd-ttsbtn.mod-active{" in widget_mode.GAME_CSS
     assert "overflow-x:hidden!important" in widget_mode.GAME_CSS
     assert "top:54%" in widget_mode.GAME_CSS

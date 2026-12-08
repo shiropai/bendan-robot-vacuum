@@ -268,7 +268,7 @@ body.bendan-popup-body{margin:0;overflow:hidden!important;background:#0f1d2b!imp
 .bd-pill-main{background:linear-gradient(105deg,#0b0b0b 0 9%,#e60012 9% 100%)!important;box-shadow:max(4px,.45cqw) max(4px,.45cqw) 0 #0b0b0b!important}
 .bd-pill:hover,.bd-pill.mod-active{transform:translateX(.35em) scale(1.08) rotate(-3deg) skewX(-14deg);color:#e60012!important;
   background:linear-gradient(105deg,#e60012 0 9%,#fff 9% 100%)!important;box-shadow:max(5px,.6cqw) max(5px,.6cqw) 0 #0b0b0b!important}
-.bd-pill:active{animation:bdImpact .22s ease-out;filter:brightness(1.2)}
+.bd-pill:active{animation:bdSlamIn .5s cubic-bezier(.2,1.4,.4,1) backwards,bdImpact .22s ease-out;filter:brightness(1.2)}
 @keyframes bdSlamIn{0%{opacity:0;transform:translateX(-130%) skewX(-30deg)}65%{opacity:1;transform:translateX(5%) skewX(-8deg)}
   100%{transform:skewX(-14deg)}}
 @keyframes bdImpact{0%{transform:translateX(.2em) scale(.9) skewX(-14deg)}

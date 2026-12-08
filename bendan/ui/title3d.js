@@ -178,8 +178,6 @@
     if (!anims.length) { coverGoFinish(go); return; }
     function done() { coverGoFinish(go); }
     Promise.all(anims.map(function (a) { return a.finished; })).then(done, done);
-    // 保底逾時：避免在獨立視窗或瀏覽器節流時動畫事件沒送到導致覆蓋層卡死
-    win.setTimeout(done, 1500);
     if (cover3d) cover3d.dive(go.querySelector('.bd-go-cam'));
   }
   function coverGoEnd(e) {
