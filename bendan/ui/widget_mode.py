@@ -774,16 +774,147 @@ var tries = 0;
                       isFullscreenLayout: function () { return root.ownerDocument.fullscreenElement === root; } };
   // ---- 🎤 麥克風：點一下＝持續聆聽（再點一下關閉）；Whisper 模式按住＝講一句、放開送出 ----
   // 持續聆聽時藏起輸入框和送出鈕（.bd-inputbar 加上 bd-listening），旁邊顯示「聆聽中」。
-  // 笨笨自己講話（speechSynthesis）時和講完 400 ms 內不收音，免得把自己的聲音當成指令。
+  // 笨笨講話時麥克風照樣開著：用「回音模型」（makeEchoGate）預估笨笨的聲音漏進麥克風有多大，
+  // 只有明顯蓋過預估回音的聲音才算主人開口（插話），笨笨自己的聲音不會變成指令。
   var HOLD_MS = 350;                 // 按住超過這麼久＝按住講一句
-  var TTS_GUARD_MS = 400;            // 笨笨講完後再等這麼久才收音
+  var TTS_GUARD_MS = 400;            // 系統語音（speechSynthesis）卡死防護用：講完後這麼久內還算在講
   var VAD_MIN_RMS = 0.012;           // 音量切句：門檻至少這麼大（另外跟著背景噪音調高：噪音 × 3）
+  var VAD_MAX_THR = 0.04;            // 門檻硬上限：背景噪音估得再高，正常講話（RMS 約 0.05～0.3）一定過得了
+  var NOISE_WIN_MS = 5000;           // 背景噪音＝最近 5 秒（笨笨沒講話時）最小的音量；講話有停頓，推不高它
+  var ECHO_TAIL_MS = 600;            // 笨笨講完後這段時間的聲音還算回音（喇叭延遲＋房間殘響）
+  var ECHO_LAG_S = 0.4;              // 麥克風聽到回音最多比播放進度晚這麼久
+  var ECHO_CAL_MS = 6000;            // 回音校正：用最近 6 秒笨笨講話時「麥克風音量／播放音量」的比例
+  var ECHO_CAL_MIN_MS = 700;         // 校正資料不到這麼多時先不准插話，免得一開始就被自己的聲音打斷
+  var BARGE_MS = 300;                // 蓋過預估回音持續這麼久＝主人插話，笨笨立刻閉嘴
   var VAD_PREROLL_MS = 300;          // 開口前多留一點，第一個字才不會被切掉
+  var VAD_PREROLL_ECHO_MS = 150;     // 笨笨講話中開口：前置縮短，少收一點笨笨的聲音
   var VAD_SILENCE_MS = 800;          // 安靜這麼久＝一句講完
   var VAD_MAX_MS = 15000;            // 一句最長 15 秒
   var VAD_MIN_VOICE_MS = 300;        // 有聲音的部分太短（咳嗽、碰到桌子）就丟掉
   var recState = null, pressing = false, pressT = 0, pressTimer = null, pressN = 0;
-  var listen = { on: false, mode: '', mic: null, seg: null, pre: [], preN: 0, floor: 0, guard: null, fails: 0, lastAt: 0, interimTimer: null, interimText: '' };
+  var listen = { on: false, mode: '', mic: null, seg: null, pre: [], preN: 0, guard: null, fails: 0, lastAt: 0, interimTimer: null, interimText: '', uttAt: 0 };
+  // ==ECHOGATE==（純計算、不碰畫面：tests/test_voice.py 會把這段抽出來用 node 跑模擬）
+  function makeEchoGate(C) {
+    // 每一小段麥克風聲音（frame）判斷「是不是主人在講話」：
+    // 1. 背景噪音門檻＝最近 C.noiseWinMs 內（笨笨沒講話時）最小音量 × 3，夾在 [C.minRms, C.maxThr]。
+    //    用最小值而不是平均：講話一定有停頓，講再多次也推不高；而且停講 noiseWinMs 內一定回到真正的背景噪音。
+    // 2. 笨笨講話中（ref 不是 null）：門檻再加上「預估回音」＝校正比例 k × 播放音量 ref.v × C.margin，
+    //    k 是最近 C.calWinMs 笨笨講話時「麥克風音量／播放音量」的高百分位數；資料不夠時不准插話。
+    //    這個門檻只在笨笨講話（＋殘響 tail）時有效，笨笨一閉嘴就回到背景噪音門檻。
+    // 3. 蓋過門檻累積 C.bargeMs（中間安靜超過 200 ms 就重算）＝插話（barge）。蓋過門檻的那幾段不拿來校正，主人插話不會把 k 推高。
+    // 4. 插話後 C.checkMs 內麥克風就安靜了（笨笨一閉嘴「主人」也不見了），而且連續兩次都這樣＝其實是回音變大
+    //    （例如喇叭調大聲）：丟掉舊校正、用那幾段重學，之後就不會一直被自己打斷。只有一次可能是主人講了很短的「停」。
+    var nz = [], cal = { env: [], flat: [] }, run = 0, quiet = 0, pend = [], fb = null, strikes = 0, log = [];
+    function floor(now) {
+      while (nz.length && now - nz[0].t > C.noiseWinMs) nz.shift();
+      var m = Infinity;
+      for (var i = 0; i < nz.length; i++) if (nz[i].v < m) m = nz[i].v;
+      return m === Infinity ? C.minRms / 3 : m;
+    }
+    function noiseThr(now) { return Math.min(C.maxThr, Math.max(C.minRms, floor(now) * 3)); }
+    function k(kind) {
+      var a = cal[kind] || [], ms = 0;
+      for (var i = 0; i < a.length; i++) ms += a[i].ms;
+      if (ms < C.calMinMs) return null;
+      var s = a.map(function (x) { return x.v; }).sort(function (x, y) { return x - y; });
+      return s[Math.min(s.length - 1, Math.floor(C.pct[kind] * s.length))];
+    }
+    function calPush(kind, v, ms) {
+      var a = cal[kind], tot = 0, j;
+      a.push({ v: v, ms: ms });
+      for (j = a.length; j > 0 && tot < C.calWinMs;) tot += a[--j].ms;
+      if (j > 0) a.splice(0, j);
+    }
+    return {
+      floor: floor, noiseThr: noiseThr, k: k,
+      resetNoise: function () { nz = []; run = 0; quiet = 0; pend = []; fb = null; },
+      frame: function (rms, ms, now, ref) {
+        if (!ref) nz.push({ t: now, v: rms });               // 笨笨在講話時不更新背景噪音（那是回音不是噪音）
+        var thr = noiseThr(now), loud;
+        if (ref) {
+          var kk = k(ref.kind);
+          thr = Math.max(thr, kk === null ? Infinity : kk * ref.v * C.margin[ref.kind]);
+        }
+        loud = rms > thr;
+        if (ref && ref.strong) {
+          if (!loud) calPush(ref.kind, rms / ref.v, ms);
+          else pend.push({ kind: ref.kind, v: rms / ref.v, ms: ms });
+        }
+        var barge = false;
+        if (ref && loud) {
+          run += ms; quiet = 0; barge = run >= C.bargeMs;
+          if (barge && !fb && pend.length) fb = { t: now, kind: pend[0].kind, pend: pend.slice(), loudMs: 0 };
+        } else if (ref) { quiet += ms; if (quiet >= 200) { run = 0; pend = []; } }
+        else { run = 0; quiet = 0; pend = []; }
+        if (fb && now > fb.t) {
+          if (loud) fb.loudMs += ms;
+          if (now - fb.t >= C.checkMs) {
+            if (fb.loudMs >= C.bargeMs) strikes = 0;
+            else if (++strikes >= 2) { cal[fb.kind] = fb.pend.filter(function (x) { return x.kind === fb.kind; }); strikes = 0; }
+            fb = null;
+          }
+        }
+        log.push({ t: now, ms: ms, echo: !!ref, loud: loud });
+        while (log.length && now - log[0].t > 20000) log.shift();
+        return { loud: loud, echo: !!ref, thr: thr, barge: barge };
+      },
+      since: function (t0) {                                 // t0 之後：笨笨有沒有講話、主人的聲音（蓋過門檻）有多久
+        var echo = false, userMs = 0;
+        for (var i = 0; i < log.length; i++) if (log[i].t >= t0) { if (log[i].echo) echo = true; if (log[i].loud) userMs += log[i].ms; }
+        return { echo: echo, userMs: userMs };
+      }
+    };
+  }
+  // ==/ECHOGATE==
+  var gate = makeEchoGate({ minRms: VAD_MIN_RMS, maxThr: VAD_MAX_THR, noiseWinMs: NOISE_WIN_MS, calWinMs: ECHO_CAL_MS,
+                            calMinMs: ECHO_CAL_MIN_MS, bargeMs: BARGE_MS, checkMs: 900,
+                            pct: { env: 0.85, flat: 0.9 }, margin: { env: 2, flat: 3 } });
+  function ttsPlaying() { var S = window.speechSynthesis; return tts.audioPlaying || !!(S && S.speaking); }
+  function echoRef(now, ms) {                           // 笨笨現在的聲音有多大（null＝沒在講話）；env＝照音檔波形，flat＝不知道波形只知道在講
+    var a = tts.audio;
+    if (tts.audioPlaying && a && (a.ended || a.paused)) { tts.audioPlaying = false; tts.audioEnd = now; }   // 防 onended 沒來卡住
+    if (a && (tts.audioPlaying || now - (tts.audioEnd || 0) < ECHO_TAIL_MS)) {
+      var env = tts.env;
+      if (env && env.a === a && env.v.length) {
+        var t = tts.audioPlaying ? a.currentTime : env.dur + (now - tts.audioEnd) / 1000;
+        var i0 = Math.max(0, Math.floor((t - ms / 1000 - ECHO_LAG_S) / env.hop)), i1 = Math.min(env.v.length - 1, Math.ceil((t + 0.05) / env.hop));
+        var m = env.peak * 0.01;
+        for (var i = i0; i <= i1; i++) if (env.v[i] > m) m = env.v[i];
+        return { kind: 'env', v: m, strong: tts.audioPlaying && m >= env.peak * 0.2 };
+      }
+      return { kind: 'flat', v: 1, strong: tts.audioPlaying };
+    }
+    var S = window.speechSynthesis, sp = ttsBusy() && !!(S && S.speaking);   // ttsBusy() 順便處理 speechSynthesis 卡死
+    if (sp || now - (tts.end || 0) < ECHO_TAIL_MS) return { kind: 'flat', v: 1, strong: sp };
+    return null;
+  }
+  function micLevel(rms, ms) {                          // 每一小段麥克風聲音都先過這裡：回傳 { loud, echo }，插話時叫笨笨閉嘴
+    var lv = gate.frame(rms, ms, Date.now(), echoRef(Date.now(), ms));
+    if (lv.barge && ttsPlaying()) stopTTS();
+    return lv;
+  }
+  function echoEnvelope(b64, a) {                       // 把要播的音檔解碼成音量曲線（每 20 ms 一點），回音模型照它預估
+    var OC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!OC || !b64) return;
+    try {
+      var bin = atob(b64), buf = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+      var oc;
+      try { oc = new OC(1, 16000, 16000); } catch (err) { oc = new OC(1, 44100, 44100); }
+      var done = function (ab) {
+        if (tts.audio !== a) return;
+        var ch = ab.getChannelData(0), n = Math.max(1, Math.round(ab.sampleRate * 0.02)), out = new Float32Array(Math.ceil(ch.length / n)), peak = 0;
+        for (var f = 0; f < out.length; f++) {
+          var s = 0, c = 0;
+          for (var j = f * n; j < Math.min(ch.length, (f + 1) * n); j += 4) { s += ch[j] * ch[j]; c++; }
+          out[f] = Math.sqrt(s / Math.max(1, c)); if (out[f] > peak) peak = out[f];
+        }
+        if (peak > 0) tts.env = { a: a, v: out, hop: n / ab.sampleRate, dur: ab.duration, peak: peak };
+      };
+      var p = oc.decodeAudioData(buf.buffer, done, function () { });
+      if (p && p.catch) p.catch(function () { });
+    } catch (err) { /* 解碼不了：回音模型改用 flat */ }
+  }
   function micMode() { var b = q('.bd-mic'); return b ? b.getAttribute('data-stt') : ''; }
   function canRecord() {
     return window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
@@ -802,12 +933,12 @@ var tries = 0;
   }
   function stopTTS() {
     tts.start = 0;
+    if (tts.audioPlaying) tts.audioEnd = Date.now();
     tts.audioPlaying = false;
     if (tts.audio) { try { tts.audio.pause(); tts.audio.currentTime = 0; } catch (err) { } }
     try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (err) { }
   }
-  function isEchoText(heard) {                          // 音檔 TTS 播放中（或剛講完 1.5 秒內）：過濾殘餘回音，但絕不擋緊急煞車
-    if (!tts.audioPlaying && Date.now() - (tts.spokenAt || 0) > 1500) return false;
+  function isEchoText(heard) {                          // 文字層第二道防線：聽到的字是不是笨笨剛唸的台詞（跟 Python is_echo_transcript 同一套），絕不擋緊急煞車
     var norm = function (x) {
       return String(x || '').replace(/[（(][^）)]*[）)]/g, '').replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, '').toLowerCase();
     };
@@ -816,10 +947,14 @@ var tries = 0;
     if (!sp) return false;
     if (/^(停|停止|停下|停下來|煞車|別動|stop)$/i.test(h) && h !== sp) return false;
     if (h.length >= 2 && sp.indexOf(h) !== -1) return true;
-    var cnt = {}, hit = 0;
-    for (var i = 0; i < sp.length; i++) cnt[sp[i]] = (cnt[sp[i]] || 0) + 1;
-    for (var j = 0; j < h.length; j++) if (cnt[h[j]] > 0) { hit++; cnt[h[j]]--; }
-    return h.length >= 2 && (hit / h.length) >= 0.6;
+    var prev = [];                                      // 最長共同子序列（要照順序）：只是有幾個字一樣（「去客廳掃地」vs「我去廚房掃地」）不算回音
+    for (var j = 0; j <= sp.length; j++) prev.push(0);
+    for (var i = 1; i <= h.length; i++) {
+      var cur = [0];
+      for (j = 1; j <= sp.length; j++) cur.push(h[i - 1] === sp[j - 1] ? prev[j - 1] + 1 : Math.max(prev[j], cur[j - 1]));
+      prev = cur;
+    }
+    return h.length >= 2 && prev[sp.length] / h.length >= 0.7;
   }
   async function openMic(frame) {                       // 打開麥克風；拿不到就提示並回傳 null
     var stream;
@@ -911,7 +1046,8 @@ var tries = 0;
   function contBegin(mode) {
     listen.on = true; listen.mode = mode; listen.fails = 0;
     clearTimeout(listen.interimTimer); listen.interimTimer = null; listen.interimText = '';
-    listen.seg = null; listen.pre = []; listen.preN = 0; listen.floor = VAD_MIN_RMS / 3;
+    listen.seg = null; listen.pre = []; listen.preN = 0; listen.uttAt = 0;
+    gate.resetNoise();                                  // 背景噪音每次開麥克風重新量（回音校正保留，換句話不用重學）
     setListenUI(true);
     clearInterval(listen.guard); listen.guard = setInterval(listenGuard, 1000);
   }
@@ -929,27 +1065,24 @@ var tries = 0;
     var L = listen; if (!L.on) return;
     var rms = frameRms(d), ms = d.length / rate * 1000;
     ring(q('.bd-mic'), rms);
-    if (ttsBusy()) { L.seg = null; L.pre = []; L.preN = 0; return; }     // 系統 speechSynthesis 講話時不收音；音檔 <audio> 模式交給 AEC＋插話打斷
-    var thr = Math.max(VAD_MIN_RMS, L.floor * 3) * (tts.audioPlaying ? 1.8 : 1);
-    var loud = rms > thr;
-    // 只在安靜非講話期間追蹤背景噪音，並設上限（0.025），避免連續講幾句話或喇叭殘音把 L.floor 推高到吃掉後續指令
-    if (!L.seg && !loud && !tts.audioPlaying) {
-      L.floor = rms < L.floor ? L.floor * 0.8 + rms * 0.2 : Math.min(0.025, L.floor * 0.995 + rms * 0.005);
-    }
+    // 笨笨講話時也照樣聽：回音模型判斷是不是主人的聲音（蓋過預估回音才算），插話時 micLevel 會叫笨笨閉嘴
+    var lv = micLevel(rms, ms), loud = lv.loud;
     var f = new Float32Array(d);
     if (!L.seg) {
       L.pre.push(f); L.preN += f.length;
-      while (L.pre.length > 1 && (L.preN - L.pre[0].length) / rate * 1000 >= VAD_PREROLL_MS) L.preN -= L.pre.shift().length;
-      if (loud) { L.seg = { chunks: L.pre, n: L.preN, voice: ms, silence: 0 }; L.pre = []; L.preN = 0; setListenUI(true, '收音中…'); }
+      var keep = lv.echo ? VAD_PREROLL_ECHO_MS : VAD_PREROLL_MS;
+      while (L.pre.length > 1 && (L.preN - L.pre[0].length) / rate * 1000 >= keep) L.preN -= L.pre.shift().length;
+      if (loud) { L.seg = { chunks: L.pre, n: L.preN, voice: ms, silence: 0, echo: lv.echo }; L.pre = []; L.preN = 0; setListenUI(true, '收音中…'); }
       return;
     }
     var s = L.seg;
     s.chunks.push(f); s.n += f.length;
-    if (loud) { s.voice += ms; s.silence = 0; if (tts.audioPlaying && s.voice >= 250) stopTTS(); } else s.silence += ms;
+    if (lv.echo) s.echo = true;
+    if (loud) { s.voice += ms; s.silence = 0; } else s.silence += ms;
     if (s.silence >= VAD_SILENCE_MS || s.n / rate * 1000 >= VAD_MAX_MS) {
       L.seg = null;
       setListenUI(true);
-      if (s.voice >= VAD_MIN_VOICE_MS) sendAudio(toPcm(s.chunks), rate, true);   // 持續聆聽一律自動送出
+      if (s.voice >= VAD_MIN_VOICE_MS) sendAudio(toPcm(s.chunks), rate, true, s.echo);   // 持續聆聽一律自動送出；echo＝錄音時笨笨有在講話
     }
   }
   function downsample16k(pcm, rate) {                   // 瀏覽器強制 48 kHz 時先在前端降到 16 kHz，減少 3 倍 WebSocket 傳輸量
@@ -975,10 +1108,12 @@ var tries = 0;
     for (var j = 0; j < bytes.length; j += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(j, j + 0x8000));
     return btoa(bin);
   }
-  function sendAudio(pcm, rate, forceAuto) {
+  function sendAudio(pcm, rate, forceAuto, echo) {
     var box = q('.bendan-audio input'); if (!box) return;
     var auto = q('.bd-autosend');
-    box.value = JSON.stringify({ wav: wavBase64(pcm, rate), auto: !!forceAuto || !auto || auto.checked, id: Date.now() });
+    var msg = { wav: wavBase64(pcm, rate), auto: !!forceAuto || !auto || auto.checked, id: Date.now() };
+    if (echo !== undefined) msg.echo = !!echo;          // 持續聆聽才知道：false＝錄音時笨笨沒講話，Python 就不做回音文字過濾
+    box.value = JSON.stringify(msg);
     box.dispatchEvent(new Event('change', { bubbles: true }));
   }
   // 測試用：不用麥克風，直接把一段聲音（Float32Array、取樣率）送進辨識流程
@@ -987,7 +1122,8 @@ var tries = 0;
     for (var k = 0; k < floats.length; k++) { var v = Math.max(-1, Math.min(1, floats[k])); pcm[k] = v < 0 ? v * 32768 : v * 32767; }
     sendAudio(pcm, rate || 16000);
   };
-  root.__bendanMic = { listening: function () { return listen.on; }, stop: contStop };
+  root.__bendanMic = { listening: function () { return listen.on; }, stop: contStop,
+                       level: function () { var now = Date.now(); return { floor: gate.floor(now), thr: gate.noiseThr(now), kEnv: gate.k('env'), kFlat: gate.k('flat') }; } };
   root.addEventListener('pointerdown', function (e) {
     var b = e.target.closest('[data-act=mic]');
     if (!b || micMode() !== 'whisper') return;
@@ -1018,7 +1154,25 @@ var tries = 0;
     var R = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!R || !window.isSecureContext) { toast(MIC_HELP, 0); return; }
     contBegin('browser');
+    monitorStart();
     browserRun();
+  }
+  async function monitorStart() {                       // 瀏覽器辨識自己開麥克風拿不到音量；另外開一路只量音量，給回音模型判斷是不是主人在講
+    if (!canRecord()) return;
+    var m = await openMic(2048);
+    if (!m) return;
+    if (!listen.on || listen.mode !== 'browser' || listen.mic) { closeMic(m); return; }
+    listen.mic = m;
+    m.node.onaudioprocess = function (e) { var d = e.inputBuffer.getChannelData(0); micLevel(frameRms(d), d.length / m.rate * 1000); };
+  }
+  function heardOk(text, t0) {                          // 瀏覽器辨識到的一句話要不要收
+    if (!listen.mic) {                                  // 沒有量音量的那一路：退回舊做法（系統語音講話時不收、音檔講話時看文字像不像台詞）
+      var recent = ttsPlaying() || Date.now() - Math.max(tts.audioEnd || 0, tts.end || 0) < 1500;
+      return !ttsBusy() && !(recent && isEchoText(text));
+    }
+    var h = gate.since(t0);
+    if (!h.echo) return true;                           // 這段時間笨笨沒講話 → 一定是主人
+    return h.userMs >= BARGE_MS && !isEchoText(text);   // 笨笨在講：要量到主人的聲音蓋過回音，而且字不像笨笨的台詞
   }
   function browserRun() {
     if (!listen.on || listen.mode !== 'browser' || rec) return;
@@ -1030,17 +1184,20 @@ var tries = 0;
     r.onresult = function (ev) {
       if (committed) return;
       listen.fails = 0; listen.lastAt = Date.now();
-      var interim = '', gotFinal = false;
+      if (!listen.uttAt) listen.uttAt = Date.now() - 2000;   // 這句大約從哪時開始講（辨識結果會晚到，多抓 2 秒）
+      var interim = '', gotFinal = false, t0 = listen.uttAt;
       for (var k = ev.resultIndex; k < ev.results.length; k++) {
         var res = ev.results[k], t = res[0].transcript;
         if (!res.isFinal) { interim += t; continue; }
         if (sent[k]) continue;
         sent[k] = true; gotFinal = true;
-        if (isEchoText(t.trim())) continue;            // 音檔 TTS 殘餘回音過濾（第二道防線）
-        if (tts.audioPlaying && t.trim()) stopTTS();   // 玩家插話 → 立刻切斷笨笨講話
-        if (t.trim() && !ttsBusy()) send(t.trim());    // 笨笨在講話（或剛講完）時聽到的不算
+        var tt = t.trim();
+        if (!tt || !heardOk(tt, t0)) continue;         // 笨笨自己的回音：丟掉（不會打斷笨笨）
+        if (ttsPlaying()) stopTTS();                    // 主人插話 → 笨笨閉嘴
+        send(tt);
       }
       if (gotFinal || !interim.trim()) {
+        if (gotFinal) listen.uttAt = 0;
         clearTimeout(listen.interimTimer); listen.interimTimer = null; listen.interimText = '';
       } else if (interim.trim() !== listen.interimText) {
         listen.interimText = interim.trim();
@@ -1050,9 +1207,11 @@ var tries = 0;
           var text = listen.interimText.trim();
           listen.interimText = '';
           if (!listen.on || rec !== r || committed || !text) return;
-          if (isEchoText(text) || ttsBusy()) { try { r.stop(); } catch (err) { } return; }
+          var ok = heardOk(text, listen.uttAt || Date.now() - 4000);
+          listen.uttAt = 0;
+          if (!ok) { try { r.stop(); } catch (err) { } return; }
           committed = true;
-          if (tts.audioPlaying) stopTTS();
+          if (ttsPlaying()) stopTTS();
           send(text, 'voice');
           setListenUI(true);
           try { r.stop(); } catch (err) { }            // 讓瀏覽器重開下一輪，避免晚到的 isFinal 重複送
@@ -1134,7 +1293,7 @@ var tries = 0;
 
   // ===== v7＋v10.2：🔊 笨笨說話（優先走後端音檔 <audio> 讓 Chrome AEC 直接消回音、支援插話；沒裝時退回瀏覽器語音）=====
   var tts = { n: -1, voice: null, end: 0, start: 0, maxMs: 8000, cur: null,
-              audio: null, audioPlaying: false, audioN: -1, spoken: '', spokenAt: 0, mode: 'speech', raw: '' };
+              audio: null, audioPlaying: false, audioEnd: 0, env: null, audioN: -1, spoken: '', spokenAt: 0, mode: 'speech', raw: '' };
   var EMO_VOICE = { '開心': [1.45, 1.1], '得意': [1.35, 1.05], '生氣': [0.85, 1.25], '委屈': [1.25, 0.9],
                     '害怕': [1.6, 1.3], '普通': [1.2, 1.05] };       // [音高, 語速]：跟著笨笨的情緒變
   function pickVoice() {
@@ -1178,13 +1337,14 @@ var tries = 0;
     tts.audio = a;
     tts.audioPlaying = true;
     tts.spokenAt = Date.now();
+    tts.env = null; echoEnvelope(d.b64, a);       // 回音模型照這段音檔的音量曲線預估回音（解碼好之前先用 flat）
     a.onended = a.onerror = function () {
-      if (tts.audio === a) { tts.audioPlaying = false; tts.spokenAt = Date.now(); }
+      if (tts.audio === a) { tts.audioPlaying = false; tts.spokenAt = tts.audioEnd = Date.now(); }
     };
     try {
       var p = a.play();
-      if (p && p.catch) p.catch(function () { if (tts.audio === a) tts.audioPlaying = false; });
-    } catch (err) { tts.audioPlaying = false; }
+      if (p && p.catch) p.catch(function () { if (tts.audio === a) { tts.audioPlaying = false; tts.audioEnd = Date.now(); } });
+    } catch (err) { tts.audioPlaying = false; tts.audioEnd = Date.now(); }
   }
   function speakLine(s) {
     tts.mode = s.ttsMode || 'speech';
@@ -1403,12 +1563,12 @@ class WidgetGame:
         self.say_n += 1
         gen = self.say_n
         tb = getattr(self, "tb_tts", None)
-        if self.tts_backend is not None and gen > 1 and tb is not None and bool(tb.value):
-            emo = self.session.emotion or "普通"
-            with self._tts_lock:
+        if gen > 1 and tb is not None and bool(tb.value):
+            with self._tts_lock:                    # 記下笨笨唸的台詞：語音辨識回來時拿來擋回音（瀏覽器語音模式也要）
                 self._tts_spoken = text
                 self._tts_spoken_at = time.time()
-            TTS_EXECUTOR.submit(self._synth_and_push, gen, text, emo)
+            if self.tts_backend is not None:
+                TTS_EXECUTOR.submit(self._synth_and_push, gen, text, self.session.emotion or "普通")
 
     def _synth_and_push(self, gen, text, emotion):
         """背景合成音檔 TTS 並寫入隱藏的 self.ttsw，供前端 <audio> 播放（讓 Chrome AEC 消除回音）。"""
@@ -1525,6 +1685,8 @@ class WidgetGame:
         """開始聽寫一段錄音（呼叫的人要先拿 _stt_lock）。"""
         from ..voice import transcribe
         self.stt_future = STT_EXECUTOR.submit(transcribe, msg["wav"], self.stt)
+        # 前端回音模型：True＝錄音時笨笨在講話、False＝沒在講（不可能是回音）、None＝不知道（按住講話、舊版前端）
+        self.stt_future.bd_echo = msg.get("echo")
         self.stt_future.add_done_callback(self._wake_up)
         self.stt_auto = bool(msg.get("auto", True))
         self.say = "🎧 聽寫中……"
@@ -1553,7 +1715,7 @@ class WidgetGame:
             self.say = f"🎤 {tr.note or '沒聽清楚，再說一次？'}"
             self.dirty = True
             return
-        if self.tts_backend is not None and bool(self.tb_tts.value):
+        if bool(self.tb_tts.value) and getattr(fut, "bd_echo", None) is not False:
             with self._tts_lock:
                 spoken, spoken_at = self._tts_spoken, self._tts_spoken_at
             if spoken and time.time() - spoken_at < 12.0:

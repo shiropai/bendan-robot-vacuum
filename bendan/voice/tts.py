@@ -10,7 +10,7 @@
 1. `BENDAN_TTS_URL`：自架 OpenAI 相容 `/v1/audio/speech`（例如本機 Kokoro／Piper 伺服器，延遲最低）
 2. `edge-tts`：微軟神經網路台灣國語女聲（`zh-TW-HsiaoChenNeural`），使用共用的背景 event loop 與
    `aiohttp.TCPConnector` 連線池降低延遲，並加上 LRU 快取讓常見台詞 0 ms 播放
-3. 都沒有時安靜回傳 `None`，前端自動退回瀏覽器 `speechSynthesis`（維持原本的 `ttsBusy()` 防護）
+3. 都沒有時安靜回傳 `None`，前端自動退回瀏覽器 `speechSynthesis`（沒有波形，回音模型改用 flat 估計）
 """
 import asyncio
 import base64
@@ -18,7 +18,7 @@ import os
 import re
 import threading
 import time
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from dataclasses import dataclass
 
 from .audio import make_wav
@@ -62,7 +62,8 @@ def is_echo_transcript(heard, spoken):
     """判斷語音辨識結果 `heard` 是否為笨笨正在講的台詞 `spoken` 漏進麥克風的殘餘回音。
 
     - 緊急煞車指令（「停」「煞車」「別動」等）除非笨笨剛好只唸那幾個字，否則絕不擋掉。
-    - 其餘情況：若 `heard` 是 `spoken` 的子字串，或有 >= 60% 的字元重疊，判定為殘餘回音。
+    - 其餘情況：若 `heard` 是 `spoken` 的子字串，或跟 `spoken` 的最長共同子序列（要照順序）佔 `heard` 的 70% 以上，
+      判定為殘餘回音（辨識錯幾個同音字也擋得住）。只是有幾個字一樣（「去客廳掃地」vs「我去廚房掃地」）不算。
     """
     h = _norm_chars(heard)
     if not h:
@@ -74,9 +75,18 @@ def is_echo_transcript(heard, spoken):
         return False
     if len(h) >= 2 and h in s:
         return True
-    hc, sc = Counter(h), Counter(s)
-    overlap = sum(min(cnt, sc[ch]) for ch, cnt in hc.items())
-    return len(h) >= 2 and (overlap / len(h)) >= 0.60
+    return len(h) >= 2 and _lcs_len(h, s) / len(h) >= 0.70
+
+
+def _lcs_len(a, b):
+    """最長共同子序列長度（短字串用，O(len(a)·len(b))）。"""
+    prev = [0] * (len(b) + 1)
+    for ca in a:
+        cur = [0]
+        for j, cb in enumerate(b, 1):
+            cur.append(prev[j - 1] + 1 if ca == cb else max(prev[j], cur[j - 1]))
+        prev = cur
+    return prev[-1]
 
 
 @dataclass
