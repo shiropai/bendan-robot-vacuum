@@ -315,8 +315,8 @@ def test_voice_reliability_guards_in_game_js():
     # openMic 確保 AudioContext resume 且走靜音 GainNode
     assert "ctx.state === 'suspended'" in GAME_JS and "await ctx.resume()" in GAME_JS
     assert "var mute = ctx.createGain(); mute.gain.value = 0;" in GAME_JS
-    # VAD 只在非講話安靜段更新噪音基準，且設上限
-    assert "if (!L.seg && !loud)" in GAME_JS and "Math.min(0.025," in GAME_JS
+    # VAD 只在非講話、非播放音檔安靜段更新噪音基準，且設上限
+    assert "if (!L.seg && !loud && !tts.audioPlaying)" in GAME_JS and "Math.min(0.025," in GAME_JS
     # 高取樣率（48 kHz）降採樣至 16 kHz 再轉 WAV base64
     assert "function downsample16k(pcm, rate)" in GAME_JS and "var ds = downsample16k(pcm, rate);" in GAME_JS
     # 瀏覽器辨識：InvalidStateError 自動重試而非關掉麥克風；靜默卡死逾 45 秒重啟
@@ -340,3 +340,95 @@ def test_stt_ready_timeout_and_executor_capacity(monkeypatch):
     monkeypatch.setattr(stt_mod.STATE, "ready", NeverReady())
     tr = stt_mod.transcribe(tone(1.0, 0.1))
     assert tr.text == "" and "逾時" in tr.note
+
+
+# ---------- 🔊 後端音檔 TTS（AEC 回音消除＋講話中插話）----------
+def test_clean_tts_text_and_echo_filter():
+    from bendan.voice import clean_tts_text, is_echo_transcript
+
+    assert clean_tts_text("（轉頭）好啦往前走！🧹") == "好啦往前走！"
+    spoken = "哎呀好痛喔！這面牆怎麼這麼硬啦！"
+    # 笨笨自己的台詞（子字串或高重疊）→ 判定回音丟掉
+    assert is_echo_transcript("這面牆怎麼這麼硬", spoken) is True
+    assert is_echo_transcript("哎呀好痛喔好硬", spoken) is True
+    assert is_echo_transcript("", spoken) is True
+    # 玩家真插話（新指令／緊急煞車）→ 放行！
+    assert is_echo_transcript("左轉", spoken) is False
+    assert is_echo_transcript("往前走兩格然後吸", spoken) is False
+    assert is_echo_transcript("停", spoken) is False
+    assert is_echo_transcript("停", "等一下停下來看這面牆") is False   # 緊急煞車絕不誤殺
+
+
+def test_tts_synthesize_cache_and_fallback():
+    from bendan.voice import TTS_STATE, FakeTTSBackend, connect_tts, synthesize
+
+    TTS_STATE.clear_cache()
+    be = FakeTTSBackend()
+    assert connect_tts(be) is be
+    r1 = synthesize("（開心）好啦往前走！🧹", emotion="得意", backend=be)
+    r2 = synthesize("好啦往前走！", emotion="得意", backend=be)
+    assert r1.audio_b64 and r1.mime == "audio/wav" and not r1.cached
+    assert r2.audio_b64 == r1.audio_b64 and r2.cached and r2.latency_ms == 0.0
+    assert len(be.calls) == 1                            # 第二次命中快取，不重打後端
+
+    bad = FakeTTSBackend(fail=True)
+    TTS_STATE.clear_cache()
+    r3 = synthesize("測試失敗退回", backend=bad)
+    assert r3.audio_b64 == "" and "RuntimeError" in r3.error
+    assert connect_tts("off") is None
+
+
+def test_widget_audio_tts_mode_and_echo_guard(progress):
+    """WidgetGame 啟用音檔 TTS 時走 <audio> 通道，並過濾殘餘回音同時允許插話指令。"""
+    pytest.importorskip("ipywidgets")
+    from bendan.voice import TTS_STATE, FakeTTSBackend
+    from bendan.ui.widget_mode import WidgetGame
+
+    TTS_STATE.clear_cache()
+    be = FakeTTSBackend()
+    ui = WidgetGame(0, "serious", tick=0.01, progress=progress, seed=0,
+                    stt=FakeBackend(["這面牆怎麼這麼硬", "左轉", "停"]), tts=True, tts_backend=be)
+    try:
+        assert '"ttsMode": "audio"' in ui._bot_html()
+        ui._talk("哎呀好痛喔！這面牆怎麼這麼硬啦！")
+        assert _wait(lambda: "bd-ttsjs" in ui.ttsw.value and '"b64": "' in ui.ttsw.value)
+        assert '"fallback": false' in ui.ttsw.value
+
+        # 1) 殘餘回音進 Whisper → 被過濾掉，不會變成指令
+        n0 = len(ui.session.history)
+        ui.audio_in.value = json.dumps({"wav": base64.b64encode(tone(1.0, 0.1)).decode(), "auto": True, "id": 1})
+        assert _wait(lambda: ui.stt_future is None)
+        time.sleep(0.05)
+        assert len(ui.session.history) == n0
+
+        # 2) 玩家真正插話「左轉」→ 立刻執行
+        ui.audio_in.value = json.dumps({"wav": base64.b64encode(tone(1.0, 0.1)).decode(), "auto": True, "id": 2})
+        assert _wait(lambda: any(h["cmd"] == "左轉" and h["flags"][0] == "🎤 語音" for h in ui.session.history))
+
+        # 3) 玩家緊急插話「停」→ 立刻煞車
+        ui.audio_in.value = json.dumps({"wav": base64.b64encode(tone(1.0, 0.1)).decode(), "auto": True, "id": 3})
+        assert _wait(lambda: ui.session.history and ui.session.history[-1]["cmd"] == "停")
+    finally:
+        ui.quit()
+
+    # 失敗時帶 fallback=true，前端無縫退回瀏覽器語音
+    TTS_STATE.clear_cache()
+    ui2 = WidgetGame(0, "serious", tick=0.01, progress=progress, seed=0, tts=True,
+                     tts_backend=FakeTTSBackend(fail=True))
+    try:
+        ui2._talk("測試退回瀏覽器語音")
+        assert _wait(lambda: '"fallback": true' in ui2.ttsw.value)
+    finally:
+        ui2.quit()
+
+
+def test_audio_tts_aec_bargein_in_game_js():
+    """前端音檔 TTS、WebRTC AEC 參數與插話打斷關鍵字檢查。"""
+    from bendan.ui.widget_mode import GAME_JS
+    assert "autoGainControl: true" in GAME_JS
+    assert "function isEchoText(heard)" in GAME_JS
+    assert "function ttsSync()" in GAME_JS
+    assert "new Audio('data:'" in GAME_JS
+    assert "if (tts.audioPlaying && s.voice >= 250) stopTTS();" in GAME_JS
+    assert "if (isEchoText(t.trim())) continue;" in GAME_JS
+    assert "if (tts.audioPlaying && t.trim()) stopTTS();" in GAME_JS
