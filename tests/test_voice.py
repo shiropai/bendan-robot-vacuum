@@ -178,18 +178,19 @@ def test_mic_continuous_vad_and_tts_guard_in_game_js():
     # Whisper：音量切句（自適應噪音門檻、前置 0.3 秒、靜音 0.8 秒、最長 15 秒、太短丟掉），一律自動送出
     for const in ("VAD_SILENCE_MS = 800", "VAD_PREROLL_MS = 300", "VAD_MAX_MS = 15000", "VAD_MIN_VOICE_MS = 300"):
         assert const in GAME_JS
-    assert "Math.max(VAD_MIN_RMS, L.floor * 3)" in GAME_JS
-    assert "sendAudio(toPcm(s.chunks), rate, true)" in GAME_JS
+    assert "Math.min(C.maxThr, Math.max(C.minRms, floor(now) * 3))" in GAME_JS
+    assert "sendAudio(toPcm(s.chunks), rate, true, s.echo)" in GAME_JS
     assert "echoCancellation: true, noiseSuppression: true" in GAME_JS
-    # 笨笨講話時（和講完 400 ms 內）不收音；持續聆聽開始時不會叫笨笨閉嘴，按住講話才會
+    # 笨笨講話時照樣收音，交給回音模型判斷；持續聆聽開始時不會叫笨笨閉嘴，按住講話才會
     assert "TTS_GUARD_MS = 400" in GAME_JS and "u.onend = u.onerror = function () { tts.end = Date.now(); };" in GAME_JS
-    assert "if (ttsBusy()) { L.seg = null;" in GAME_JS
+    assert "if (ttsBusy()) { L.seg = null;" not in GAME_JS
+    assert "var lv = micLevel(rms, ms), loud = lv.loud;" in GAME_JS
     cont = GAME_JS[GAME_JS.index("async function contStart()"):GAME_JS.index("function vadFrame(")]
     assert "cancel" not in cont and "stopTTS" not in cont
     assert "if (pressing && id === pressN) stopTTS();" in GAME_JS
     # 瀏覽器辨識：continuous、每個 final 只送一次、斷掉自動重來、權限被擋就停
     assert "r.continuous = true" in GAME_JS and "r.interimResults = true" in GAME_JS and "r.lang = 'zh-TW'" in GAME_JS
-    assert "if (sent[k]) continue;" in GAME_JS and "if (t.trim() && !ttsBusy()) send(t.trim());" in GAME_JS
+    assert "if (sent[k]) continue;" in GAME_JS and "if (!tt || !heardOk(tt, t0)) continue;" in GAME_JS
     assert "setTimeout(browserRun, 300)" in GAME_JS
     assert "ev.error === 'not-allowed' || ev.error === 'service-not-allowed') { contStop(); toast(MIC_HELP, 0);" in GAME_JS
 
@@ -315,8 +316,8 @@ def test_voice_reliability_guards_in_game_js():
     # openMic 確保 AudioContext resume 且走靜音 GainNode
     assert "ctx.state === 'suspended'" in GAME_JS and "await ctx.resume()" in GAME_JS
     assert "var mute = ctx.createGain(); mute.gain.value = 0;" in GAME_JS
-    # VAD 只在非講話、非播放音檔安靜段更新噪音基準，且設上限
-    assert "if (!L.seg && !loud && !tts.audioPlaying)" in GAME_JS and "Math.min(0.025," in GAME_JS
+    # VAD 噪音基準：笨笨沒講話時才更新、取最近幾秒最小值、門檻有硬上限（行為測試見 test_echo_gate_*）
+    assert "if (!ref) nz.push({ t: now, v: rms });" in GAME_JS and "var VAD_MAX_THR = 0.04;" in GAME_JS
     # 高取樣率（48 kHz）降採樣至 16 kHz 再轉 WAV base64
     assert "function downsample16k(pcm, rate)" in GAME_JS and "var ds = downsample16k(pcm, rate);" in GAME_JS
     # 瀏覽器辨識：InvalidStateError 自動重試而非關掉麥克風；靜默卡死逾 45 秒重啟
@@ -357,6 +358,9 @@ def test_clean_tts_text_and_echo_filter():
     assert is_echo_transcript("往前走兩格然後吸", spoken) is False
     assert is_echo_transcript("停", spoken) is False
     assert is_echo_transcript("停", "等一下停下來看這面牆") is False   # 緊急煞車絕不誤殺
+    # 辨識錯幾個同音字的回音照樣擋；只是字有重疊、順序不同的新指令要放行
+    assert is_echo_transcript("哎呀好痛喔這面牆怎麼折麼硬", spoken) is True
+    assert is_echo_transcript("去客廳掃地", "好啦我去廚房掃地") is False
 
 
 def test_tts_synthesize_cache_and_fallback():
@@ -429,9 +433,11 @@ def test_audio_tts_aec_bargein_in_game_js():
     assert "function isEchoText(heard)" in GAME_JS
     assert "function ttsSync()" in GAME_JS
     assert "new Audio('data:'" in GAME_JS
-    assert "if (tts.audioPlaying && s.voice >= 250) stopTTS();" in GAME_JS
-    assert "if (isEchoText(t.trim())) continue;" in GAME_JS
-    assert "if (tts.audioPlaying && t.trim()) stopTTS();" in GAME_JS
+    # 插話：蓋過預估回音 BARGE_MS 才打斷（不是聽到任何聲音就打斷，避免自己的回音打斷自己）
+    assert "if (lv.barge && ttsPlaying()) stopTTS();" in GAME_JS and "var BARGE_MS = 300;" in GAME_JS
+    assert "tts.env = null; echoEnvelope(d.b64, a);" in GAME_JS
+    # 瀏覽器辨識：另開一路量音量，回音時段要量到主人聲音、而且字不像台詞才收
+    assert "monitorStart();" in GAME_JS and "return h.userMs >= BARGE_MS && !isEchoText(text);" in GAME_JS
 
 
 def test_widget_act_cmd_channel_and_autosend_in_game_js(progress):
@@ -454,5 +460,153 @@ def test_widget_act_cmd_channel_and_autosend_in_game_js(progress):
         ui.act_in.value = json.dumps({"a": "cmd", "v": {"text": "左轉", "source": "voice"}, "id": 2})
         assert _wait(lambda: len(ui.session.history) == 2 and ui.future is None and not ui.session.busy())
         assert all(h["cmd"] == "左轉" and h["flags"][0] == "🎤 語音" for h in ui.session.history)
+    finally:
+        ui.quit()
+
+
+# ---------- 🎤 回音模型（makeEchoGate）：抽出前端那段 JS，用 node 跑模擬 ----------
+_GATE_SIM = r"""
+const SR = 16000, FR = 2048, MS = FR / SR * 1000;        // 跟 contStart 一樣：16 kHz、每段 2048 點（128 ms）
+const C = { minRms: 0.012, maxThr: 0.04, noiseWinMs: 5000, calWinMs: 6000, calMinMs: 700, bargeMs: 300, checkMs: 900,
+            pct: { env: 0.85, flat: 0.9 }, margin: { env: 2, flat: 3 } };   // 跟 widget_mode.py 的 gate 設定一樣
+let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const jitter = (x, j) => x * (1 - j + 2 * j * rnd());
+const out = {};
+
+// 1) 背景噪音 0.01，主人連講 6 句（每句 2 秒 0.12，中間停 1.5 秒）：每一句都要收得到，門檻不能越來越高
+{
+  const g = makeEchoGate(C); let t = 0, heard = 0, thrs = [];
+  for (let i = 0; i < 40; i++) { g.frame(jitter(0.01, 0.2), MS, t, null); t += MS; }
+  for (let n = 0; n < 6; n++) {
+    let loud = 0;
+    for (let i = 0; i < 16; i++) { if (g.frame(jitter(0.12, 0.5), MS, t, null).loud) loud++; t += MS; }
+    if (loud >= 8) heard++;
+    for (let i = 0; i < 12; i++) { g.frame(jitter(0.01, 0.2), MS, t, null); t += MS; }
+    thrs.push(g.noiseThr(t));
+  }
+  out.repeat = { heard, thrs };
+}
+// 2) 很吵的環境（噪音 0.03）講完，回到安靜：門檻永遠 <= 上限，5 秒內回到安靜時的門檻
+{
+  const g = makeEchoGate(C); let t = 0, maxThr = 0;
+  for (let i = 0; i < 80; i++) { g.frame(jitter(0.05, 0.3), MS, t, null); maxThr = Math.max(maxThr, g.noiseThr(t)); t += MS; }
+  for (let i = 0; i < 45; i++) { g.frame(jitter(0.008, 0.2), MS, t, null); t += MS; }
+  out.noisy = { maxThr, after: g.noiseThr(t) };
+}
+// 3) 笨笨講話（照音檔波形 env，回音比例 0.3，喇叭延遲 2 段）：主人沒講話 → 不能有任何一段被當成主人；
+//    第二句時主人插話（0.2）→ 300～400 ms 內要判定插話
+{
+  const g = makeEchoGate(C); let t = 0, falseLoud = 0, bargeAt = -1;
+  const env = Array.from({ length: 400 }, (_, i) => 0.05 + 0.25 * Math.abs(Math.sin(i / 3)));   // 音節起伏
+  for (let i = 0; i < 20; i++) { g.frame(jitter(0.008, 0.2), MS, t, null); t += MS; }
+  for (let line = 0; line < 2; line++) {
+    for (let i = 0; i < 60; i++) {
+      const lagIdx = Math.max(0, i - 2);
+      const ref = { kind: 'env', v: Math.max(env[i], env[Math.max(0, i - 1)], env[Math.max(0, i - 2)], env[Math.max(0, i - 3)]), strong: true };
+      let mic = 0.3 * env[lagIdx] + jitter(0.008, 0.2);
+      const user = line === 1 && i >= 30;
+      if (user) mic += jitter(0.2, 0.3);
+      const r = g.frame(mic, MS, t, ref);
+      if (!user && r.loud) falseLoud++;
+      if (user && r.barge && bargeAt < 0) bargeAt = (i - 30 + 1) * MS;
+      t += MS;
+    }
+  }
+  out.echo = { falseLoud, bargeAt, k: g.k('env') };
+  // 喇叭突然調大 4 倍：最多被自己打斷兩次，之後重新校正，不再打斷
+  let falseBarges = [];
+  for (let line = 0; line < 5; line++) {
+    let n = 0;
+    for (let i = 0; i < 40; i++) {
+      const ref = { kind: 'env', v: Math.max(env[i], env[Math.max(0, i - 1)], env[Math.max(0, i - 2)], env[Math.max(0, i - 3)]), strong: true };
+      const r = g.frame(1.2 * env[Math.max(0, i - 2)] + jitter(0.008, 0.2), MS, t, ref); t += MS;
+      if (r.barge) { n++; break; }                          // 插話 → 笨笨閉嘴（這句後面不播了）
+    }
+    for (let i = 0; i < 10; i++) { g.frame(jitter(0.008, 0.2), MS, t, i < 4 ? { kind: 'env', v: 0.01, strong: false } : null); t += MS; }
+    falseBarges.push(n);
+  }
+  out.louder = falseBarges;
+}
+// 4) 系統語音（flat，不知道波形）：回音 0.02～0.06 起伏，主人沒講話 → 不能被當成插話；主人大聲講 → 要能插話
+{
+  const g = makeEchoGate(C); let t = 0, falseBarge = 0, bargeAt = -1;
+  for (let i = 0; i < 120; i++) {
+    const user = i >= 90, ref = { kind: 'flat', v: 1, strong: true };
+    let mic = 0.02 + 0.04 * Math.abs(Math.sin(i / 2.5)) * rnd();
+    if (user) mic += jitter(0.25, 0.2);
+    const r = g.frame(mic, MS, t, ref);
+    if (!user && r.barge) falseBarge++;
+    if (user && r.barge && bargeAt < 0) bargeAt = (i - 90 + 1) * MS;
+    t += MS;
+  }
+  out.flat = { falseBarge, bargeAt };
+}
+// 5) 笨笨講完以後：回音門檻不能留下來，安靜講話照樣收得到
+{
+  const g = makeEchoGate(C); let t = 0;
+  for (let i = 0; i < 20; i++) { g.frame(0.008, MS, t, null); t += MS; }
+  for (let i = 0; i < 60; i++) { g.frame(0.1, MS, t, { kind: 'flat', v: 1, strong: true }); t += MS; }
+  out.after = { quietVoiceLoud: g.frame(0.05, MS, t, null).loud };
+  const s = g.since(t - 20 * MS);
+  out.since = s;
+}
+console.log(JSON.stringify(out));
+"""
+
+
+def _run_gate_sim():
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("沒有 node：跳過前端回音模型模擬")
+    from bendan.ui.widget_mode import GAME_JS
+    start, end = GAME_JS.index("// ==ECHOGATE=="), GAME_JS.index("// ==/ECHOGATE==")
+    code = GAME_JS[start:end] + _GATE_SIM
+    res = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0, res.stderr
+    return json.loads(res.stdout)
+
+
+def test_echo_gate_threshold_never_ratchets():
+    """連講好幾句、或很吵之後：背景噪音門檻不會越調越高，每一句都收得到。"""
+    out = _run_gate_sim()
+    assert out["repeat"]["heard"] == 6
+    assert max(out["repeat"]["thrs"]) <= 0.04 and max(out["repeat"]["thrs"]) - min(out["repeat"]["thrs"]) < 0.01
+    assert out["noisy"]["maxThr"] <= 0.04 + 1e-9                  # 硬上限
+    assert out["noisy"]["after"] <= 0.03                           # 安靜 5 秒後回到低門檻
+    assert out["after"]["quietVoiceLoud"] is True                 # 笨笨講完，回音門檻不殘留
+
+
+def test_echo_gate_ignores_own_voice_but_allows_barge_in():
+    """笨笨講話時：自己的回音一段都不算主人；主人插話 300～400 ms 內判定插話。"""
+    from bendan.ui.widget_mode import GAME_JS
+    assert "bargeMs: BARGE_MS, checkMs: 900," in GAME_JS and "margin: { env: 2, flat: 3 }" in GAME_JS   # 模擬用的設定要跟正式的一樣
+    out = _run_gate_sim()
+    assert out["echo"]["falseLoud"] == 0
+    assert 0 < out["echo"]["bargeAt"] <= 400
+    assert 0.2 < out["echo"]["k"] < 0.5                            # 學到的回音比例接近真實的 0.3
+    assert sum(out["louder"]) <= 2 and out["louder"][-1] == 0 and out["louder"][-2] == 0   # 喇叭調大：最多誤判兩次
+    assert out["flat"]["falseBarge"] == 0
+    assert 0 < out["flat"]["bargeAt"] <= 400
+    assert out["since"]["echo"] is True
+
+
+def test_widget_skips_echo_filter_when_robot_was_silent(progress):
+    """前端說錄音時笨笨沒在講話（echo=false）→ 就算字跟笨笨上一句很像也照收；echo=true 才擋。"""
+    pytest.importorskip("ipywidgets")
+    from bendan.ui.widget_mode import WidgetGame
+
+    ui = WidgetGame(0, "serious", tick=0.01, progress=progress, seed=0,
+                    stt=FakeBackend(["往前走兩格", "往前走兩格"]), tts=True)
+    try:
+        ui._talk("好啦我往前走兩格")                    # 沒有音檔後端（瀏覽器語音）也要記下台詞
+        n0 = len(ui.session.history)
+        ui.audio_in.value = json.dumps({"wav": base64.b64encode(tone(1.0, 0.1)).decode(), "auto": True, "id": 1, "echo": True})
+        assert _wait(lambda: ui.stt_future is None)
+        time.sleep(0.05)
+        assert len(ui.session.history) == n0            # 笨笨在講話時錄到、字又一樣 → 回音
+        ui.audio_in.value = json.dumps({"wav": base64.b64encode(tone(1.0, 0.1)).decode(), "auto": True, "id": 2, "echo": False})
+        assert _wait(lambda: any(h["cmd"] == "往前走兩格" for h in ui.session.history[n0:]))
     finally:
         ui.quit()
