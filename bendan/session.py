@@ -75,7 +75,7 @@ GO_HOME_RE = re.compile(r"\s*(請|麻煩|拜託)?\s*(你|笨笨)?\s*(快)?\s*(�
 # 實測 Qwen2.5-7B 賣蠢模式常把「往前」寫成 forward 1（只走一小格），Prompt 規定了也壓不住 → 由程式校正。
 DRIVE_RE = re.compile(r"往前|向前|前進|直走|直直走|衝")
 COUNT_RE = re.compile(r"([0-9]+|[一二兩三四五六七八九十幾半])\s*(格|步|公尺|米|公分|厘米|下|點)|一點|一下|一些|一小段|[0-9]+\s*(cm|m)\b")
-EXECUTOR = ThreadPoolExecutor(max_workers=2)
+EXECUTOR = ThreadPoolExecutor(max_workers=4)
 
 
 def drive_fix(command, actions):
