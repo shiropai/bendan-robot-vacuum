@@ -188,6 +188,7 @@ QUALITY_HTML = (
 
 _ACTIVE_UI = None
 STT_EXECUTOR = ThreadPoolExecutor(max_workers=1)     # 語音辨識另外一條執行緒，不跟 LLM 搶
+TTS_EXECUTOR = ThreadPoolExecutor(max_workers=2)     # 音檔 TTS 合成另外開池，不卡背景迴圈與 LLM
 
 # 3D 用的 Three.js（鎖定版本、ESM；第一次切到 3D 時才下載，約 750 KB）。3D 場景的程式在 scene3d.js
 THREE_BASE = "https://cdn.jsdelivr.net/npm/three@0.160.0"
@@ -766,11 +767,31 @@ var tries = 0;
     }
     return now - (tts.end || 0) < TTS_GUARD_MS;
   }
-  function stopTTS() { tts.start = 0; try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (err) { } }
+  function stopTTS() {
+    tts.start = 0;
+    tts.audioPlaying = false;
+    if (tts.audio) { try { tts.audio.pause(); tts.audio.currentTime = 0; } catch (err) { } }
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (err) { }
+  }
+  function isEchoText(heard) {                          // 音檔 TTS 播放中（或剛講完 1.5 秒內）：過濾殘餘回音，但絕不擋緊急煞車
+    if (!tts.audioPlaying && Date.now() - (tts.spokenAt || 0) > 1500) return false;
+    var norm = function (x) {
+      return String(x || '').replace(/[（(][^）)]*[）)]/g, '').replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, '').toLowerCase();
+    };
+    var h = norm(heard), sp = norm(tts.spoken);
+    if (!h) return true;
+    if (!sp) return false;
+    if (/^(停|停止|停下|停下來|煞車|別動|stop)$/i.test(h) && h !== sp) return false;
+    if (h.length >= 2 && sp.indexOf(h) !== -1) return true;
+    var cnt = {}, hit = 0;
+    for (var i = 0; i < sp.length; i++) cnt[sp[i]] = (cnt[sp[i]] || 0) + 1;
+    for (var j = 0; j < h.length; j++) if (cnt[h[j]] > 0) { hit++; cnt[h[j]]--; }
+    return h.length >= 2 && (hit / h.length) >= 0.6;
+  }
   async function openMic(frame) {                       // 打開麥克風；拿不到就提示並回傳 null
     var stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     } catch (err) { toast('🎤 拿不到麥克風（' + err.name + '）：請允許這個網站使用麥克風。', 8000); return null; }
     var Ctx = window.AudioContext || window.webkitAudioContext, ctx;
     try { ctx = new Ctx({ sampleRate: 16000 }); } catch (err) { ctx = new Ctx(); }   // 16 kHz＝Whisper 的取樣率
@@ -873,10 +894,11 @@ var tries = 0;
     var L = listen; if (!L.on) return;
     var rms = frameRms(d), ms = d.length / rate * 1000;
     ring(q('.bd-mic'), rms);
-    if (ttsBusy()) { L.seg = null; L.pre = []; L.preN = 0; return; }     // 笨笨在講話：不收音，講到一半的也丟掉
-    var loud = rms > Math.max(VAD_MIN_RMS, L.floor * 3);
-    // 只在安靜非講話期間追蹤背景噪音，並設上限（0.025），避免連續講幾句話把 L.floor 推高到吃掉後續指令
-    if (!L.seg && !loud) {
+    if (ttsBusy()) { L.seg = null; L.pre = []; L.preN = 0; return; }     // 系統 speechSynthesis 講話時不收音；音檔 <audio> 模式交給 AEC＋插話打斷
+    var thr = Math.max(VAD_MIN_RMS, L.floor * 3) * (tts.audioPlaying ? 1.8 : 1);
+    var loud = rms > thr;
+    // 只在安靜非講話期間追蹤背景噪音，並設上限（0.025），避免連續講幾句話或喇叭殘音把 L.floor 推高到吃掉後續指令
+    if (!L.seg && !loud && !tts.audioPlaying) {
       L.floor = rms < L.floor ? L.floor * 0.8 + rms * 0.2 : Math.min(0.025, L.floor * 0.995 + rms * 0.005);
     }
     var f = new Float32Array(d);
@@ -888,7 +910,7 @@ var tries = 0;
     }
     var s = L.seg;
     s.chunks.push(f); s.n += f.length;
-    if (loud) { s.voice += ms; s.silence = 0; } else s.silence += ms;
+    if (loud) { s.voice += ms; s.silence = 0; if (tts.audioPlaying && s.voice >= 250) stopTTS(); } else s.silence += ms;
     if (s.silence >= VAD_SILENCE_MS || s.n / rate * 1000 >= VAD_MAX_MS) {
       L.seg = null;
       setListenUI(true);
@@ -978,6 +1000,8 @@ var tries = 0;
         if (!res.isFinal) { interim += t; continue; }
         if (sent[k]) continue;
         sent[k] = true;
+        if (isEchoText(t.trim())) continue;            // 音檔 TTS 殘餘回音過濾（第二道防線）
+        if (tts.audioPlaying && t.trim()) stopTTS();   // 玩家插話 → 立刻切斷笨笨講話
         if (t.trim() && !ttsBusy()) send(t.trim());    // 笨笨在講話（或剛講完）時聽到的不算
       }
       if (listen.on) setListenUI(true, interim);
@@ -1046,14 +1070,16 @@ var tries = 0;
   var bot = { st: null, raw: '' };
   function botSync() {
     var el = q('.bd-botjs');
-    if (!el || el.textContent === bot.raw) return;
-    bot.raw = el.textContent;
-    try { bot.st = JSON.parse(bot.raw); } catch (err) { return; }
-    speakLine(bot.st);
+    if (el && el.textContent !== bot.raw) {
+      bot.raw = el.textContent;
+      try { bot.st = JSON.parse(bot.raw); speakLine(bot.st); } catch (err) { }
+    }
+    ttsSync();
   }
 
-  // ===== v7：🔊 笨笨說話（瀏覽器內建語音合成，不用裝東西；Mac 有「美佳」、Chrome 有「Google 國語（臺灣）」）=====
-  var tts = { n: -1, voice: null, end: 0, start: 0, maxMs: 8000, cur: null };
+  // ===== v7＋v10.2：🔊 笨笨說話（優先走後端音檔 <audio> 讓 Chrome AEC 直接消回音、支援插話；沒裝時退回瀏覽器語音）=====
+  var tts = { n: -1, voice: null, end: 0, start: 0, maxMs: 8000, cur: null,
+              audio: null, audioPlaying: false, audioN: -1, spoken: '', spokenAt: 0, mode: 'speech', raw: '' };
   var EMO_VOICE = { '開心': [1.45, 1.1], '得意': [1.35, 1.05], '生氣': [0.85, 1.25], '委屈': [1.25, 0.9],
                     '害怕': [1.6, 1.3], '普通': [1.2, 1.05] };       // [音高, 語速]：跟著笨笨的情緒變
   function pickVoice() {
@@ -1065,22 +1091,14 @@ var tries = 0;
     return find(/zh[-_]TW/i, /Google/) || find(/zh[-_]TW/i, /Meijia|美佳/) || find(/zh[-_]TW/i) || find(/^zh/i);
   }
   if (window.speechSynthesis) window.speechSynthesis.onvoiceschanged = function () { tts.voice = pickVoice(); };
-  function speakLine(s) {
+  function speakBrowser(text, emo) {
     var S = window.speechSynthesis;
-    if (!S) return;
-    if (!s.tts) { if (tts.n !== -1 && S.speaking) S.cancel(); tts.n = s.sayN; return; }
-    if (s.sayN === tts.n) return;
-    var first = tts.n === -1;
-    tts.n = s.sayN;
-    if (first) return;                           // 剛打開遊戲那一句不唸（瀏覽器規定要先有互動）
-    var text = String(s.say || '').replace(/[（(][^）)]*[）)]/g, '')
-      .replace(/[\u{1F000}-\u{1FAFF}\u{2190}-\u{2BFF}\u{FE0F}\u{200D}]/gu, '').trim();
-    if (!text) return;
+    if (!S || !text) return;
     var u = new SpeechSynthesisUtterance(text);
     u.lang = 'zh-TW';
     tts.voice = tts.voice || pickVoice();
     if (tts.voice) u.voice = tts.voice;
-    var pv = EMO_VOICE[s.sayEmo] || EMO_VOICE['普通'];
+    var pv = EMO_VOICE[emo] || EMO_VOICE['普通'];
     u.pitch = pv[0]; u.rate = pv[1];
     u.onend = u.onerror = function () { tts.end = Date.now(); };   // 🎤 持續聆聽：講完 400 ms 內也不收音
     tts.cur = u;                                 // 留住參考，避免 Chrome GC 把 utterance 收掉導致 onend 永遠不來
@@ -1088,6 +1106,44 @@ var tries = 0;
     tts.maxMs = Math.max(4000, Math.min(10000, text.length * 350));
     S.cancel();                                  // 只唸最新的一句
     S.speak(u);
+  }
+  function ttsSync() {                           // 播放後端合成的 <audio> 音檔（走瀏覽器混音器，WebRTC AEC 可直接抵銷回音）
+    var el = q('.bd-ttsjs');
+    if (!el || el.textContent === tts.raw) return;
+    tts.raw = el.textContent;
+    var d;
+    try { d = JSON.parse(tts.raw); } catch (err) { return; }
+    if (!d || d.n === tts.audioN) return;
+    tts.audioN = d.n;
+    if (!bot.st || !bot.st.tts || (tts.n > 0 && d.n < tts.n)) return;
+    tts.spoken = d.text || tts.spoken;
+    if (!d.b64) { if (d.fallback && d.text) speakBrowser(d.text, d.emo); return; }
+    stopTTS();
+    var a = new Audio('data:' + (d.mime || 'audio/mpeg') + ';base64,' + d.b64);
+    tts.audio = a;
+    tts.audioPlaying = true;
+    tts.spokenAt = Date.now();
+    a.onended = a.onerror = function () {
+      if (tts.audio === a) { tts.audioPlaying = false; tts.spokenAt = Date.now(); }
+    };
+    try {
+      var p = a.play();
+      if (p && p.catch) p.catch(function () { if (tts.audio === a) tts.audioPlaying = false; });
+    } catch (err) { tts.audioPlaying = false; }
+  }
+  function speakLine(s) {
+    tts.mode = s.ttsMode || 'speech';
+    if (!s.tts) { if (tts.n !== -1) stopTTS(); tts.n = s.sayN; return; }
+    if (s.sayN === tts.n) return;
+    var first = tts.n === -1;
+    tts.n = s.sayN;
+    if (first) return;                           // 剛打開遊戲那一句不唸（瀏覽器規定要先有互動）
+    var text = String(s.say || '').replace(/[（(][^）)]*[）)]/g, '')
+      .replace(/[\u{1F000}-\u{1FAFF}\u{2190}-\u{2BFF}\u{FE0F}\u{200D}]/gu, '').trim();
+    if (!text) return;
+    tts.spoken = text;
+    if (tts.mode === 'audio') return;            // 音檔模式交由 ttsSync() 播 <audio>，不觸發系統 speechSynthesis
+    speakBrowser(text, s.sayEmo);
   }
   new MutationObserver(botSync).observe(root, { subtree: true, childList: true, characterData: true });
   botSync();
@@ -1130,7 +1186,7 @@ INPUT_HINT = "跟笨笨說話，按 Enter 送出（Win+H / fn 兩下語音聽寫
 
 class WidgetGame:
     def __init__(self, level=0, mode="silly", tick=0.5, feedback_rounds=1, progress=None, seed=None, view="3d",
-                 stt=None, tts=True):
+                 stt=None, tts=True, tts_backend=None):
         import ipywidgets as W
         self.W = W
         self.progress = progress or Progress()
@@ -1138,6 +1194,11 @@ class WidgetGame:
         self.session.view = view
         self.tick_s = tick
         self.say_n = 0                              # 笨笨講了第幾句（前端看到變了就唸出來）
+        self.tts_backend = tts_backend              # 後端音檔 TTS（bendan.voice.tts）；None＝退回瀏覽器 speechSynthesis
+        self._tts_lock = threading.Lock()
+        self._tts_spoken = ""
+        self._tts_spoken_at = 0.0
+        self.last_tts_ms = 0.0
         self._talk(self.session.game.cfg["intro"])
         self.events = deque(maxlen=8)
         self.future, self.future_info = None, None
@@ -1227,6 +1288,7 @@ class WidgetGame:
         self.audio_in = W.Text(continuous_update=False, layout=W.Layout(display="none"))   # 瀏覽器錄音 → Python
         self.act_in = W.Text(continuous_update=False, layout=W.Layout(display="none"))     # HTML 按鈕 → Python
         self.botw = W.HTML(layout=W.Layout(display="none"))     # 笨笨的即時狀態（前端連續移動＋朗讀用）
+        self.ttsw = W.HTML(layout=W.Layout(display="none"))     # 後端音檔 TTS 通道（只有新台詞合成完才更新一次）
 
         for w, cls in ((self.cmd, "bendan-cmd"), (self.audio_in, "bendan-audio"), (self.act_in, "bendan-act"),
                        (self.btn_send, "bendan-send"), (self.btn_stop, "bendan-stop"), (inputbar, "bd-inputbar"),
@@ -1254,7 +1316,7 @@ class WidgetGame:
         self.model_pick.observe(self._on_model, names="value")
         self.tb_tts.observe(self._on_tts, names="value")
 
-        self.box = W.VBox([self.js, self.launch, self.stage, self.audio_in, self.act_in, self.assets3d, self.botw])
+        self.box = W.VBox([self.js, self.launch, self.stage, self.audio_in, self.act_in, self.assets3d, self.botw, self.ttsw])
         self.box.add_class("bendan-game")
         self._controls = [self.cmd, self.btn_send, self.btn_stop, self.dd_level, self.tb_tts, self.btn_play,
                           self.btn_test, self.btn_settings, self.btn_quit, self.model_pick]
@@ -1284,6 +1346,39 @@ class WidgetGame:
         """笨笨說的話：顯示在對話框；開著 🔊 時前端也會用語音唸出來（系統訊息用 self.say，不會唸）。"""
         self.say = text
         self.say_n += 1
+        gen = self.say_n
+        tb = getattr(self, "tb_tts", None)
+        if self.tts_backend is not None and gen > 1 and tb is not None and bool(tb.value):
+            emo = self.session.emotion or "普通"
+            with self._tts_lock:
+                self._tts_spoken = text
+                self._tts_spoken_at = time.time()
+            TTS_EXECUTOR.submit(self._synth_and_push, gen, text, emo)
+
+    def _synth_and_push(self, gen, text, emotion):
+        """背景合成音檔 TTS 並寫入隱藏的 self.ttsw，供前端 <audio> 播放（讓 Chrome AEC 消除回音）。"""
+        from ..voice.tts import synthesize
+        res = synthesize(text, emotion=emotion, backend=self.tts_backend)
+        with self._tts_lock:
+            if gen != self.say_n or not self.alive.is_set():
+                return
+            self.last_tts_ms = res.latency_ms
+            if res.text:
+                self._tts_spoken = res.text
+                self._tts_spoken_at = time.time()
+            payload = {
+                "n": gen,
+                "mime": res.mime,
+                "b64": res.audio_b64,
+                "text": res.text,
+                "emo": emotion,
+                "ms": round(res.latency_ms, 1),
+                "cached": res.cached,
+                "fallback": bool(res.error and not res.audio_b64),
+            }
+            data = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+            self.ttsw.value = f"<script type='application/json' class='bd-ttsjs'>{data}</script>"
+        self._wake_up()
 
     def _bot_html(self):
         """笨笨的即時狀態（小小的 JSON）：前端用它畫連續移動（每格 30 幀）和朗讀笨笨說的話。"""
@@ -1292,6 +1387,7 @@ class WidgetGame:
               "lid": lid_color(None, s.emotion if s.mode == "silly" else None), "emo": EMOTION_ICON.get(s.emotion, ""),
               "think": self.future is not None, "low": g.has_battery and g.battery_pct < 25, "vac": g.vacuum, "drv": g.driving,
               "sayN": self.say_n, "say": self.say, "sayEmo": s.emotion or "普通", "tts": bool(self.tb_tts.value),
+              "ttsMode": "audio" if self.tts_backend is not None else "speech",
               # 🎬 錄影的字幕和檔名用：最近一句主人的指令、關卡名稱
               "cmdN": s.history[-1]["no"] if s.history else 0, "cmd": s.history[-1]["cmd"] if s.history else "",
               "lv": level_title(g.level_id)}
@@ -1394,6 +1490,13 @@ class WidgetGame:
             self.say = f"🎤 {tr.note or '沒聽清楚，再說一次？'}"
             self.dirty = True
             return
+        if self.tts_backend is not None and bool(self.tb_tts.value):
+            with self._tts_lock:
+                spoken, spoken_at = self._tts_spoken, self._tts_spoken_at
+            if spoken and time.time() - spoken_at < 12.0:
+                from ..voice.tts import is_echo_transcript
+                if is_echo_transcript(tr.text, spoken):
+                    return
         text = tr.text + ("！！！" if tr.shout else "")    # 用吼的 → 語氣分析會判成「大吼」
         self.events.append(E("voice", f"🎤 聽到：「{text}」（{tr.seconds:.1f} 秒錄音，辨識 {tr.latency:.1f} 秒）"))
         if tr.shout:
@@ -1818,14 +1921,16 @@ class WidgetGame:
 
 
 def play_widgets(level=None, mode="silly", tick=0.5, feedback_rounds=1, unlock_all=True, seed=None, view="3d",
-                 voice="auto", tts=True):
+                 voice="auto", tts=True, tts_backend="auto"):
     """▶️ 遊戲視窗（推薦）。在 Notebook 顯示一張啟動卡片：按「▶ 開啟遊戲視窗」開全畫面的獨立視窗（或「在這裡玩」）。
 
     level=None 會從「還沒破的第一關」開始（主畫面的 ⚙️ 設定可以換關、換模型）。
     tick：笨笨每移動一格（或轉 90 度）要幾秒；畫面上分成 30 幀播放（0.5 秒 ≈ 60 fps）。
     mode：玩家玩的時候固定是「賣蠢」（"silly"）；"serious" 只留給測試和評估用。
     view：保留相容用；v8 起遊戲畫面只有 3D（遊戲中 ⚙️ 選單的「🎥 換視角」：跟隨／笨笨視角／俯瞰／監視器）。
-    tts：True＝笨笨的回答用瀏覽器的語音唸出來（⚙️ 選單可以隨時關掉）。
+    tts：True＝笨笨的回答用語音唸出來（⚙️ 選單可以隨時關掉）。
+    tts_backend："auto"＝優先用後端音檔 TTS（edge-tts／OpenAI TTS）透過 `<audio>` 播放以啟用 Chrome AEC 回音消除與語音插話；
+    沒裝或設為 "off"／"browser" 時退回瀏覽器內建 speechSynthesis。
     voice："auto"＝有裝 Whisper 就用（按住 🎤 說話）；"off"＝不用 Whisper（🎤 改用瀏覽器語音辨識）；
     也可以直接給 `bendan.voice.connect_stt(...)` 回傳的後端。課程伺服器是 http，請用電腦內建聽寫。
     """
@@ -1851,9 +1956,18 @@ def play_widgets(level=None, mode="silly", tick=0.5, feedback_rounds=1, unlock_a
             stt = voice_mod.STATE.backend or voice_mod.connect_stt(voice, verbose=voice != "auto")
         else:
             stt = voice
+    tts_be = None
+    if tts and tts_backend not in (None, False, "off", "browser"):
+        from .. import voice as voice_mod
+        if isinstance(tts_backend, str):
+            tts_be = voice_mod.TTS_STATE.backend or voice_mod.connect_tts(tts_backend, verbose=tts_backend != "auto")
+        else:
+            tts_be = tts_backend
+        if tts_be is not None:
+            voice_mod.prewarm(backend=tts_be)
     if _ACTIVE_UI is not None:
         _ACTIVE_UI.quit()
     _ACTIVE_UI = WidgetGame(level, mode, tick, feedback_rounds, progress=progress, seed=seed, view=view, stt=stt,
-                            tts=tts)
+                            tts=tts, tts_backend=tts_be)
     display(_ACTIVE_UI.box)
     return _ACTIVE_UI
