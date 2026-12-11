@@ -224,3 +224,119 @@ def test_widget_queues_newest_segment_while_transcribing(progress):
     finally:
         gate.set()
         ui.quit()
+
+
+# ---------- 🎤 連續語音指令穩定度回歸測試 ----------
+def test_widget_queues_voice_commands_while_thinking(progress):
+    """連續下 3 次指令：模型還在想上一句時，新指令排隊接棒、不用 _talk() 講話蓋掉麥克風；自動回饋直接讓路。"""
+    pytest.importorskip("ipywidgets")
+    from concurrent.futures import Future
+    from bendan.ui.widget_mode import WidgetGame
+
+    ui = WidgetGame(0, "serious", tick=0.01, progress=progress, seed=0, tts=True)
+    try:
+        # 1) 模擬第 1 句指令還在等模型回覆
+        f1 = Future()
+        with ui._cmd_lock:
+            ui.future_info = {"command": "往前走兩格", "kind": "command", "depth": 0, "t0": time.perf_counter()}
+            ui.future = f1
+        say_n_before = ui.say_n
+
+        # 連下第 2、第 3 句語音指令：不該呼叫 _talk()（say_n 不變，才不會觸發 ttsBusy 擋麥克風），保留最新一句
+        ui._take_input("左轉", source="voice")
+        ui._take_input("右轉", source="voice")
+        assert ui.say_n == say_n_before
+        assert "右轉" in ui.say and ui._pending_cmd == ("右轉", "voice")
+
+        # 第 1 句回覆完成 → 自動接棒執行排隊的「右轉」
+        f1.set_result({"say": "往前！", "emotion": "普通", "actions": [{"op": "forward", "n": 1}]})
+        ui._wake_up()
+        assert _wait(lambda: any(h["cmd"] == "右轉" and h["flags"][0] == "🎤 語音" for h in ui.session.history))
+        assert _wait(lambda: ui.future is None and ui._pending_cmd is None)
+
+        # 2) 若目前卡住的是自動回饋回合（feedback），新語音指令直接捨棄它並立刻執行，不等回饋結束
+        fb_fut = Future()
+        fb_info = {"command": "自動回饋", "kind": "feedback", "depth": 1, "t0": time.perf_counter()}
+        with ui._cmd_lock:
+            ui.future_info = fb_info
+            ui.future = fb_fut
+        ui._take_input("左轉", source="voice")
+        assert fb_info.get("discard") is True
+        assert _wait(lambda: any(h["cmd"] == "左轉" and h["flags"][0] == "🎤 語音" for h in ui.session.history))
+    finally:
+        ui.quit()
+
+
+def test_widget_voice_stop_bypasses_busy_llm(progress):
+    """語音喊「停」就算模型還在想上一句，也要立刻煞車並捨棄舊 future 與排隊指令。"""
+    pytest.importorskip("ipywidgets")
+    from concurrent.futures import Future
+    from bendan.ui.widget_mode import WidgetGame
+
+    ui = WidgetGame(0, "serious", tick=0.01, progress=progress, seed=0)
+    try:
+        busy = Future()
+        info = {"command": "往前走十格", "kind": "command", "depth": 0, "t0": time.perf_counter()}
+        with ui._cmd_lock:
+            ui.future_info = info
+            ui.future = busy
+            ui._pending_cmd = ("右轉", "voice")
+        ui._take_input("停！", source="voice")
+        assert info.get("discard") is True
+        assert ui.future is None and ui._pending_cmd is None
+        assert "煞車" in ui.say
+        assert ui.session.history[-1]["cmd"] == "停！" and ui.session.history[-1]["flags"][0] == "🎤 語音"
+    finally:
+        ui.quit()
+
+
+def test_widget_stt_wakes_loop_immediately(progress):
+    """Whisper 辨識一完成就立刻喚醒背景迴圈，不用傻等下一個 tick。"""
+    pytest.importorskip("ipywidgets")
+    from bendan.ui.widget_mode import WidgetGame
+
+    ui = WidgetGame(0, "serious", tick=2.0, progress=progress, seed=0, stt=FakeBackend(["左轉"]))
+    try:
+        t0 = time.perf_counter()
+        ui.audio_in.value = json.dumps({"wav": base64.b64encode(tone(1.0, 0.1)).decode(), "auto": False, "id": 1})
+        assert _wait(lambda: ui.cmd.value == "左轉", timeout=1.0)
+        assert time.perf_counter() - t0 < 1.0
+    finally:
+        ui.quit()
+
+
+def test_voice_reliability_guards_in_game_js():
+    """前端語音穩定度防護：AudioContext resume／靜音輸出、VAD 噪音基準不漂移、16k 降採樣、TTS 防卡死、辨識防假死。"""
+    from bendan.ui.widget_mode import GAME_JS
+    # Chrome speechSynthesis.speaking 防卡死 & 留住 Utterance 參考避免 GC
+    assert "tts.cur = u;" in GAME_JS
+    assert "tts.maxMs =" in GAME_JS
+    assert "now - tts.start > (tts.maxMs || 8000)" in GAME_JS
+    # openMic 確保 AudioContext resume 且走靜音 GainNode
+    assert "ctx.state === 'suspended'" in GAME_JS and "await ctx.resume()" in GAME_JS
+    assert "var mute = ctx.createGain(); mute.gain.value = 0;" in GAME_JS
+    # VAD 只在非講話安靜段更新噪音基準，且設上限
+    assert "if (!L.seg && !loud)" in GAME_JS and "Math.min(0.025," in GAME_JS
+    # 高取樣率（48 kHz）降採樣至 16 kHz 再轉 WAV base64
+    assert "function downsample16k(pcm, rate)" in GAME_JS and "var ds = downsample16k(pcm, rate);" in GAME_JS
+    # 瀏覽器辨識：InvalidStateError 自動重試而非關掉麥克風；靜默卡死逾 45 秒重啟
+    assert "err.name === 'InvalidStateError' && listen.on" in GAME_JS
+    assert "Date.now() - listen.lastAt > 45000" in GAME_JS
+
+
+def test_stt_ready_timeout_and_executor_capacity(monkeypatch):
+    """語音模型載入逾時要回傳明確提示、不能無限卡住；LLM 執行緒池容量足夠容納捨棄中的慢請求。"""
+    from bendan import session as session_mod
+    from bendan.voice import stt as stt_mod
+
+    assert session_mod.EXECUTOR._max_workers >= 4
+    assert "timeout=20.0" in open(stt_mod.__file__, encoding="utf-8").read()
+
+    class NeverReady:
+        def wait(self, timeout=None):
+            return False
+
+    monkeypatch.setattr(stt_mod.STATE, "backend", FakeBackend(["左轉"]))
+    monkeypatch.setattr(stt_mod.STATE, "ready", NeverReady())
+    tr = stt_mod.transcribe(tone(1.0, 0.1))
+    assert tr.text == "" and "逾時" in tr.note

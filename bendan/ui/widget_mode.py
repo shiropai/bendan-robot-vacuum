@@ -53,7 +53,7 @@ from ..gameplay.scoring import stars_text
 from ..render import dialog_html, log_html, result_card_html, status_chips_html
 from ..render.board import EMOTION_ICON, lid_color
 from ..render.scene import scene_html, scene_static_html, static_key
-from ..session import EXECUTOR, Session
+from ..session import EXECUTOR, STOP_RE, Session
 from ..world.constants import E
 from ..world.levels import CAMPAIGN, level_title
 from .commands import HELP, change_level, handle_slash
@@ -749,17 +749,24 @@ var tries = 0;
   var VAD_MAX_MS = 15000;            // 一句最長 15 秒
   var VAD_MIN_VOICE_MS = 300;        // 有聲音的部分太短（咳嗽、碰到桌子）就丟掉
   var recState = null, pressing = false, pressT = 0, pressTimer = null, pressN = 0;
-  var listen = { on: false, mode: '', mic: null, seg: null, pre: [], preN: 0, floor: 0, guard: null, fails: 0 };
+  var listen = { on: false, mode: '', mic: null, seg: null, pre: [], preN: 0, floor: 0, guard: null, fails: 0, lastAt: 0 };
   function micMode() { var b = q('.bd-mic'); return b ? b.getAttribute('data-stt') : ''; }
   function canRecord() {
     return window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
   }
-  function ttsBusy() {                                   // 笨笨正在講話，或剛講完不到 400 ms
+  function ttsBusy() {                                   // 笨笨正在講話，或剛講完不到 400 ms；避免 Chrome speechSynthesis.speaking 卡死
     var S = window.speechSynthesis, now = Date.now();
-    if (S && S.speaking) { tts.end = now; return true; }
+    if (S && S.speaking) {
+      if (tts.start && now - tts.start > (tts.maxMs || 8000)) {
+        try { S.cancel(); } catch (err) { }
+        tts.start = 0; tts.end = 0;
+        return false;
+      }
+      tts.end = now; return true;
+    }
     return now - (tts.end || 0) < TTS_GUARD_MS;
   }
-  function stopTTS() { try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (err) { } }
+  function stopTTS() { tts.start = 0; try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (err) { } }
   async function openMic(frame) {                       // 打開麥克風；拿不到就提示並回傳 null
     var stream;
     try {
@@ -767,14 +774,16 @@ var tries = 0;
     } catch (err) { toast('🎤 拿不到麥克風（' + err.name + '）：請允許這個網站使用麥克風。', 8000); return null; }
     var Ctx = window.AudioContext || window.webkitAudioContext, ctx;
     try { ctx = new Ctx({ sampleRate: 16000 }); } catch (err) { ctx = new Ctx(); }   // 16 kHz＝Whisper 的取樣率
+    if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (err) { } }   // await getUserMedia 後 Chrome 可能讓 AudioContext 暫停，務必 resume
     var src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(frame, 1, 1);
-    src.connect(node); node.connect(ctx.destination);
-    return { ctx: ctx, stream: stream, src: src, node: node, rate: ctx.sampleRate };
+    var mute = ctx.createGain(); mute.gain.value = 0;   // 靜音輸出保持 onaudioprocess 持續觸發，同時避免麥克風聲音漏進喇叭
+    src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+    return { ctx: ctx, stream: stream, src: src, node: node, mute: mute, rate: ctx.sampleRate };
   }
   function closeMic(m) {
     if (!m) return;
     m.node.onaudioprocess = null;
-    try { m.node.disconnect(); m.src.disconnect(); } catch (err) { /* 已經斷開 */ }
+    try { m.node.disconnect(); m.src.disconnect(); if (m.mute) m.mute.disconnect(); } catch (err) { /* 已經斷開 */ }
     m.stream.getTracks().forEach(function (t) { t.stop(); });
     try { m.ctx.close(); } catch (err) { }
   }
@@ -828,9 +837,13 @@ var tries = 0;
     if (bar) bar.classList.toggle('bd-listening', on);
     if (lab) lab.textContent = on ? (text ? '👂 ' + text : '👂 聆聽中…（再按 🔴 關閉）') : '聆聽中';
   }
-  function listenGuard() {                              // 離開遊戲畫面、畫面被重畫掉 → 自動關掉
+  function listenGuard() {                              // 離開遊戲畫面、畫面被重畫掉 → 自動關掉；瀏覽器辨識靜默卡死逾 45 秒自動重啟
     var gs = q('.bd-gamescreen');
-    if (!root.isConnected || !q('.bd-mic') || (gs && getComputedStyle(gs).display === 'none')) contStop();
+    if (!root.isConnected || !q('.bd-mic') || (gs && getComputedStyle(gs).display === 'none')) { contStop(); return; }
+    if (listen.on && listen.mode === 'browser' && rec && listen.lastAt && Date.now() - listen.lastAt > 45000) {
+      listen.lastAt = Date.now();
+      try { rec.stop(); } catch (err) { }
+    }
   }
   function contStop() {
     listen.on = false;
@@ -862,13 +875,15 @@ var tries = 0;
     ring(q('.bd-mic'), rms);
     if (ttsBusy()) { L.seg = null; L.pre = []; L.preN = 0; return; }     // 笨笨在講話：不收音，講到一半的也丟掉
     var loud = rms > Math.max(VAD_MIN_RMS, L.floor * 3);
-    // 背景噪音：變小時很快跟上，變大時慢慢跟上（持續的噪音最後不會一直被當成講話）
-    L.floor = rms < L.floor ? L.floor * 0.8 + rms * 0.2 : L.floor * 0.995 + rms * 0.005;
+    // 只在安靜非講話期間追蹤背景噪音，並設上限（0.025），避免連續講幾句話把 L.floor 推高到吃掉後續指令
+    if (!L.seg && !loud) {
+      L.floor = rms < L.floor ? L.floor * 0.8 + rms * 0.2 : Math.min(0.025, L.floor * 0.995 + rms * 0.005);
+    }
     var f = new Float32Array(d);
     if (!L.seg) {
       L.pre.push(f); L.preN += f.length;
       while (L.pre.length > 1 && (L.preN - L.pre[0].length) / rate * 1000 >= VAD_PREROLL_MS) L.preN -= L.pre.shift().length;
-      if (loud) { L.seg = { chunks: L.pre, n: L.preN, voice: ms, silence: 0 }; L.pre = []; L.preN = 0; }
+      if (loud) { L.seg = { chunks: L.pre, n: L.preN, voice: ms, silence: 0 }; L.pre = []; L.preN = 0; setListenUI(true, '收音中…'); }
       return;
     }
     var s = L.seg;
@@ -876,10 +891,22 @@ var tries = 0;
     if (loud) { s.voice += ms; s.silence = 0; } else s.silence += ms;
     if (s.silence >= VAD_SILENCE_MS || s.n / rate * 1000 >= VAD_MAX_MS) {
       L.seg = null;
+      setListenUI(true);
       if (s.voice >= VAD_MIN_VOICE_MS) sendAudio(toPcm(s.chunks), rate, true);   // 持續聆聽一律自動送出
     }
   }
+  function downsample16k(pcm, rate) {                   // 瀏覽器強制 48 kHz 時先在前端降到 16 kHz，減少 3 倍 WebSocket 傳輸量
+    if (rate <= 16000 || !pcm.length) return { pcm: pcm, rate: rate };
+    var ratio = rate / 16000, n = Math.max(1, Math.round(pcm.length / ratio)), out = new Int16Array(n);
+    for (var i = 0; i < n; i++) {
+      var s0 = Math.floor(i * ratio), s1 = Math.min(pcm.length, Math.floor((i + 1) * ratio)), acc = 0, cnt = 0;
+      for (var j = s0; j < s1; j++) { acc += pcm[j]; cnt++; }
+      out[i] = cnt ? Math.round(acc / cnt) : pcm[Math.min(pcm.length - 1, s0)];
+    }
+    return { pcm: out, rate: 16000 };
+  }
   function wavBase64(pcm, rate) {
+    var ds = downsample16k(pcm, rate); pcm = ds.pcm; rate = ds.rate;
     var buf = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(buf);
     function str(off, t) { for (var k = 0; k < t.length; k++) v.setUint8(off + k, t.charCodeAt(k)); }
     str(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
@@ -941,9 +968,10 @@ var tries = 0;
     var R = window.SpeechRecognition || window.webkitSpeechRecognition;
     var r = new R(), sent = {};                         // sent[k]：第 k 個結果已經處理過，不會送兩次
     r.lang = 'zh-TW'; r.interimResults = true; r.continuous = true;
-    rec = r;
+    rec = r; listen.lastAt = Date.now();
+    r.onstart = function () { listen.lastAt = Date.now(); };
     r.onresult = function (ev) {
-      listen.fails = 0;
+      listen.fails = 0; listen.lastAt = Date.now();
       var interim = '';
       for (var k = ev.resultIndex; k < ev.results.length; k++) {
         var res = ev.results[k], t = res[0].transcript;
@@ -965,7 +993,11 @@ var tries = 0;
       if (rec === r) rec = null;
       if (listen.on && listen.mode === 'browser') setTimeout(browserRun, 300);   // 還開著 → 重新開始聽
     };
-    try { r.start(); } catch (err) { rec = null; contStop(); toast(MIC_HELP, 0); }
+    try { r.start(); } catch (err) {
+      rec = null;
+      if (err && err.name === 'InvalidStateError' && listen.on) { setTimeout(browserRun, 500); return; }
+      contStop(); toast(MIC_HELP, 0);
+    }
   }
 
   // ===== v7：笨笨連續移動（每移動一格或轉 90 度＝30 幀）=====
@@ -1021,7 +1053,7 @@ var tries = 0;
   }
 
   // ===== v7：🔊 笨笨說話（瀏覽器內建語音合成，不用裝東西；Mac 有「美佳」、Chrome 有「Google 國語（臺灣）」）=====
-  var tts = { n: -1, voice: null, end: 0 };
+  var tts = { n: -1, voice: null, end: 0, start: 0, maxMs: 8000, cur: null };
   var EMO_VOICE = { '開心': [1.45, 1.1], '得意': [1.35, 1.05], '生氣': [0.85, 1.25], '委屈': [1.25, 0.9],
                     '害怕': [1.6, 1.3], '普通': [1.2, 1.05] };       // [音高, 語速]：跟著笨笨的情緒變
   function pickVoice() {
@@ -1051,6 +1083,9 @@ var tries = 0;
     var pv = EMO_VOICE[s.sayEmo] || EMO_VOICE['普通'];
     u.pitch = pv[0]; u.rate = pv[1];
     u.onend = u.onerror = function () { tts.end = Date.now(); };   // 🎤 持續聆聽：講完 400 ms 內也不收音
+    tts.cur = u;                                 // 留住參考，避免 Chrome GC 把 utterance 收掉導致 onend 永遠不來
+    tts.start = Date.now();
+    tts.maxMs = Math.max(4000, Math.min(10000, text.length * 350));
     S.cancel();                                  // 只唸最新的一句
     S.speak(u);
   }
@@ -1115,6 +1150,8 @@ class WidgetGame:
         self.stt_future = None
         self.stt_pending = None                     # 聽寫中又來一段（持續聆聽）：排隊最多 1 段，新的蓋掉舊的
         self._stt_lock = threading.Lock()
+        self._pending_cmd = None                    # LLM 還在想上一句時又來新指令（例如連續語音）：排隊最多 1 句，想完立刻執行
+        self._cmd_lock = threading.Lock()
         H = lambda cls, value="": self._html(cls, value)   # noqa: E731
 
         self.js = W.HTML(_js_loader())
@@ -1329,9 +1366,11 @@ class WidgetGame:
         """開始聽寫一段錄音（呼叫的人要先拿 _stt_lock）。"""
         from ..voice import transcribe
         self.stt_future = STT_EXECUTOR.submit(transcribe, msg["wav"], self.stt)
+        self.stt_future.add_done_callback(self._wake_up)
         self.stt_auto = bool(msg.get("auto", True))
         self.say = "🎧 聽寫中……"
         self.dirty = True
+        self._wake_up()
 
     def _stt_finished(self):
         """背景迴圈：聽寫完成 → 處理結果，再開始排隊的下一段。"""
@@ -1387,29 +1426,58 @@ class WidgetGame:
             self.say = slash["say"]
             self.dirty = True
             return
-        if self.future is not None:
-            self._talk("等等，我還在想上一句！（急的話先按「停」）")
+        if STOP_RE.fullmatch(text):
+            # 保底：「停」就算模型還在想上一句也要立刻生效，不能被 future 卡住
+            with self._cmd_lock:
+                self._pending_cmd = None
+                if self.future_info:
+                    self.future_info["discard"] = True
+                self.future = self.future_info = None
+            self.events.extend(self.session.stop(text, source=source))
+            self._talk("收到！緊急煞車！")
             self.dirty = True
+            self._wake_up()
             return
+        with self._cmd_lock:
+            if self.future is not None:
+                if self.future_info and self.future_info.get("kind") == "feedback":
+                    # 自動回饋不該擋住玩家的新指令：直接捨棄並立刻處理這一句
+                    self.future_info["discard"] = True
+                    self.future = self.future_info = None
+                else:
+                    # 連續給指令（特別是語音）時不要直接丟掉、也不要用 _talk() 講話蓋掉麥克風
+                    self._pending_cmd = (text, source)
+                    self.say = f"📝 收到「{text}」，等上一句想完馬上做…"
+                    self.dirty = True
+                    self._wake_up()
+                    return
         pre = self.session.preprocess(text, source=source)
         self.events.extend(pre["events"])
         if pre["handled"]:
             self._talk(pre["say"])
         else:
             info = {"command": text, "kind": "command", "depth": 0, "t0": time.perf_counter()}
-            self.future = EXECUTOR.submit(self.session.think, text, None, pre["refuse"],
-                                          on_say=functools.partial(self._early_say, info))
-            self.future_info = info
-            self.future.add_done_callback(self._wake_up)
+            fut = EXECUTOR.submit(self.session.think, text, None, pre["refuse"],
+                                  on_say=functools.partial(self._early_say, info))
+            with self._cmd_lock:
+                self.future = fut
+                self.future_info = info
+            fut.add_done_callback(self._wake_up)
         self.dirty = True
         self._wake_up()
 
     def _on_stop(self, _):
+        with self._cmd_lock:
+            self._pending_cmd = None
+            if self.future_info:
+                self.future_info["discard"] = True    # 正在想的那句也不要了
+            self.future = self.future_info = None
+        with self._stt_lock:
+            self.stt_pending = None
         self.events.extend(self.session.stop())
-        if self.future_info:
-            self.future_info["discard"] = True    # 正在想的那句也不要了
         self._talk("收到！緊急煞車！")
         self.dirty = True
+        self._wake_up()
 
     def _on_home(self, _=None):
         self.events.extend(self.session.local_plan([{"op": "return_home"}], "回充"))
@@ -1545,9 +1613,14 @@ class WidgetGame:
 
     def _on_back(self, _=None):
         """⬅ 返回主畫面：先讓笨笨停下來、正在想的那句不要了，再回去選關。"""
+        with self._cmd_lock:
+            self._pending_cmd = None
+            if self.future_info:
+                self.future_info["discard"] = True
+            self.future = self.future_info = None
+        with self._stt_lock:
+            self.stt_pending = None
         self.events.extend(self.session.stop())
-        if self.future_info:
-            self.future_info["discard"] = True
         self._close_extra()                    # 開著的成就／說明一起收起來
         self._show_title(True)
         self.dirty = True
@@ -1586,8 +1659,13 @@ class WidgetGame:
             self._busy_ui = False
 
     def _after_level_change(self):
-        if self.future_info:
-            self.future_info["discard"] = True
+        with self._cmd_lock:
+            self._pending_cmd = None
+            if self.future_info:
+                self.future_info["discard"] = True
+            self.future = self.future_info = None
+        with self._stt_lock:
+            self.stt_pending = None
         self.events.clear()
         self._close_extra()
         self._set_dropdown(self.session.game.level_id)
@@ -1627,9 +1705,12 @@ class WidgetGame:
                     self.dirty = True
                 if (g.steps, g.pos, g.facing, g.vacuum, g.driving) != before:   # v6：每走一步都要重畫，移動才連續
                     self.dirty = True
-                if self.future is not None and self.future.done():
-                    fut, info = self.future, self.future_info
-                    self.future = self.future_info = None
+                fut = info = None
+                with self._cmd_lock:
+                    if self.future is not None and self.future.done():
+                        fut, info = self.future, self.future_info
+                        self.future = self.future_info = None
+                if fut is not None:
                     try:
                         res = fut.result()
                     except Exception as exc:   # noqa: BLE001
@@ -1643,14 +1724,24 @@ class WidgetGame:
                 if self.stt_future is not None and self.stt_future.done():
                     self._stt_finished()
                 if self.future is None:
+                    with self._cmd_lock:
+                        pending, self._pending_cmd = self._pending_cmd, None
+                    if pending is not None and not self.session.game.over:
+                        self.session.pop_feedback()      # 玩家已經下了新指令，丟掉舊的自動回饋
+                        self._take_input(pending[0], source=pending[1])
+                if self.future is None:
                     fb = self.session.pop_feedback()
                     if fb:
                         info = {"command": fb["command"], "kind": "feedback", "depth": fb["depth"],
                                 "t0": time.perf_counter()}
-                        self.future = EXECUTOR.submit(self.session.think, fb["command"], fb,
-                                                      on_say=functools.partial(self._early_say, info))
-                        self.future_info = info
-                        self.future.add_done_callback(self._wake_up)
+                        fb_fut = EXECUTOR.submit(self.session.think, fb["command"], fb,
+                                                 on_say=functools.partial(self._early_say, info))
+                        with self._cmd_lock:
+                            if self.future is None:
+                                self.future, self.future_info = fb_fut, info
+                            else:
+                                info["discard"] = True
+                        fb_fut.add_done_callback(self._wake_up)
                         self.dirty = True
                 over = self.session.game.over
                 if over and not was_over:            # 剛結束：更新選關清單（可能解鎖了新關卡）

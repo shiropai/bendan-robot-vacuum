@@ -67,7 +67,7 @@ class APIBackend(_Backend):
 
     def __init__(self, base_url, api_key, model="whisper-1"):
         from openai import OpenAI
-        self.client = OpenAI(base_url=base_url, api_key=api_key or "none", timeout=60.0)
+        self.client = OpenAI(base_url=base_url, api_key=api_key or "none", timeout=20.0)
         self.model = model
         self.label = f"Whisper API（{model}）"
 
@@ -220,7 +220,9 @@ def transcribe(audio, backend=None):
         tr.note = "沒聽到聲音（麥克風有開嗎？）"
         return tr
     if backend is None:
-        STATE.ready.wait(timeout=600)          # 模型還在下載／載入就等它
+        if not STATE.ready.wait(timeout=120):          # 模型還在下載／載入就等它（上限 2 分鐘，避免無限卡死）
+            tr.note = "語音模型載入逾時，請稍後再試"
+            return tr
     t0 = time.perf_counter()
     with STATE.lock:                           # 一次只辨識一段，避免同時佔用 GPU／CPU
         tr.raw = be.run(clip)
