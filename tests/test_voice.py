@@ -432,3 +432,27 @@ def test_audio_tts_aec_bargein_in_game_js():
     assert "if (tts.audioPlaying && s.voice >= 250) stopTTS();" in GAME_JS
     assert "if (isEchoText(t.trim())) continue;" in GAME_JS
     assert "if (tts.audioPlaying && t.trim()) stopTTS();" in GAME_JS
+
+
+def test_widget_act_cmd_channel_and_autosend_in_game_js(progress):
+    """語音／輸入框改走帶唯一 id 的 act_in 指令通道，並支援系統聽寫（Win+H）與卡住 interim 的靜默自動送出。"""
+    pytest.importorskip("ipywidgets")
+    from bendan.ui.widget_mode import GAME_JS, WidgetGame
+
+    # 前端檢查：可靠指令通道、系統聽寫 1.5 秒自動送出、SpeechRecognition 卡在 interim 1.2 秒自動送出
+    assert "py('cmd', { text: v, source: source });" in GAME_JS
+    assert "var DICTATE_SEND_MS = 1500;" in GAME_JS
+    assert "function scheduleDictateSend(e)" in GAME_JS
+    assert "var INTERIM_COMMIT_MS = 1200;" in GAME_JS
+    assert "committed = true;" in GAME_JS
+
+    # 後端檢查：連送兩次完全相同的語音指令都能確實執行且標記 🎤 語音
+    ui = WidgetGame(0, "serious", tick=0.01, progress=progress, seed=0)
+    try:
+        ui.act_in.value = json.dumps({"a": "cmd", "v": {"text": "左轉", "source": "voice"}, "id": 1})
+        assert _wait(lambda: len(ui.session.history) == 1 and ui.future is None and not ui.session.busy())
+        ui.act_in.value = json.dumps({"a": "cmd", "v": {"text": "左轉", "source": "voice"}, "id": 2})
+        assert _wait(lambda: len(ui.session.history) == 2 and ui.future is None and not ui.session.busy())
+        assert all(h["cmd"] == "左轉" and h["flags"][0] == "🎤 語音" for h in ui.session.history)
+    finally:
+        ui.quit()
