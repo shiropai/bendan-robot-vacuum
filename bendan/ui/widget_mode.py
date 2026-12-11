@@ -518,13 +518,25 @@ var tries = 0;
     if (ms !== 0) toastTimer = setTimeout(function () { t.style.display = 'none'; }, ms || 6000);
   }
   function clickBtn(cls) { var b = q('.' + cls); if (b && !b.disabled) b.click(); }
-  function send(text) {
-    var i = input(); if (!i) return;
-    if (text !== undefined) i.value = text;
-    if (!i.value.trim()) return;
-    hist.push(i.value); hpos = hist.length;
-    // ipywidgets 收到 change 才會同步到 Python；先送空字串再送內容，同一句話（例如語音填進來的）也能再送一次
-    var v = i.value;
+  var lastPhysKey = 0, dictateTimer = null;
+  var DICTATE_SEND_MS = 1500;         // 系統語音聽寫（Win+H / fn 兩下）直接打進輸入框：停講 1.5 秒自動送出
+  var INTERIM_COMMIT_MS = 1200;       // 瀏覽器 SpeechRecognition 卡在 interim 不給 isFinal：停講 1.2 秒自動送出
+  function send(text, src) {
+    clearTimeout(dictateTimer); dictateTimer = null;
+    var i = input();
+    var raw = text !== undefined ? String(text) : (i ? i.value : '');
+    var v = raw.trim();
+    if (!v) return;
+    hist.push(v); hpos = hist.length;
+    if (i) i.value = '';
+    var source = src || (listen.on ? 'voice' : 'text');
+    if (source === 'voice' && tts.audioPlaying) stopTTS();
+    // 走帶有唯一 id 的 .bendan-act 通道送給 Python，避免 ipywidgets W.Text 連續兩次 change 被合併、或輸入框隱藏時送不出去
+    if (q('.bendan-act input')) {
+      py('cmd', { text: v, source: source });
+      return;
+    }
+    if (!i) return;
     i.value = ''; i.dispatchEvent(new Event('change', { bubbles: true }));
     i.value = v; i.dispatchEvent(new Event('change', { bubbles: true }));
   }
@@ -583,6 +595,10 @@ var tries = 0;
   root.addEventListener('keydown', function (e) {
     var i = input();
     if (i && e.target === i) {
+      if (e.code && e.code !== 'Fn' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        lastPhysKey = Date.now();
+        clearTimeout(dictateTimer); dictateTimer = null;
+      }
       if (e.key === 'Enter') {
         if (e.isComposing || e.keyCode === 229) return;          // 中文輸入法還在選字
         e.preventDefault(); e.stopPropagation(); send(); return;
@@ -615,6 +631,23 @@ var tries = 0;
     var t = e.target;
     return !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
   }
+  function scheduleDictateSend(e) {                     // 系統語音聽寫（Win+H / fn 兩下）只改輸入框不按 Enter：停講 1.5 秒自動送出
+    var i = input();
+    if (!i || e.target !== i) return;
+    clearTimeout(dictateTimer); dictateTimer = null;
+    if (e.isComposing || !i.value.trim()) return;
+    if (Date.now() - lastPhysKey <= 600) return;        // 剛按過實體鍵盤（含注音輸入法）→ 交給玩家自己按 Enter
+    var snap = i.value;
+    dictateTimer = setTimeout(function () {
+      dictateTimer = null;
+      var cur = input();
+      if (!cur || cur.value !== snap || !cur.value.trim()) return;
+      if (isEchoText(cur.value)) { cur.value = ''; return; }
+      send(cur.value, 'voice');
+    }, DICTATE_SEND_MS);
+  }
+  root.addEventListener('input', scheduleDictateSend, true);
+  root.addEventListener('compositionend', scheduleDictateSend, true);
 
   var PY_ACTS = { back: 1, reset: 1, next: 1, home: 1, info: 1, 'close-extra': 1, tts: 1 };
   root.addEventListener('click', function (e) {
@@ -750,7 +783,7 @@ var tries = 0;
   var VAD_MAX_MS = 15000;            // 一句最長 15 秒
   var VAD_MIN_VOICE_MS = 300;        // 有聲音的部分太短（咳嗽、碰到桌子）就丟掉
   var recState = null, pressing = false, pressT = 0, pressTimer = null, pressN = 0;
-  var listen = { on: false, mode: '', mic: null, seg: null, pre: [], preN: 0, floor: 0, guard: null, fails: 0, lastAt: 0 };
+  var listen = { on: false, mode: '', mic: null, seg: null, pre: [], preN: 0, floor: 0, guard: null, fails: 0, lastAt: 0, interimTimer: null, interimText: '' };
   function micMode() { var b = q('.bd-mic'); return b ? b.getAttribute('data-stt') : ''; }
   function canRecord() {
     return window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
@@ -869,6 +902,7 @@ var tries = 0;
   function contStop() {
     listen.on = false;
     clearInterval(listen.guard); listen.guard = null;
+    clearTimeout(listen.interimTimer); listen.interimTimer = null; listen.interimText = '';
     closeMic(listen.mic); listen.mic = null;
     listen.seg = null; listen.pre = []; listen.preN = 0;
     if (rec) { var r = rec; rec = null; try { r.abort(); } catch (err) { } }
@@ -876,6 +910,7 @@ var tries = 0;
   }
   function contBegin(mode) {
     listen.on = true; listen.mode = mode; listen.fails = 0;
+    clearTimeout(listen.interimTimer); listen.interimTimer = null; listen.interimText = '';
     listen.seg = null; listen.pre = []; listen.preN = 0; listen.floor = VAD_MIN_RMS / 3;
     setListenUI(true);
     clearInterval(listen.guard); listen.guard = setInterval(listenGuard, 1000);
@@ -988,21 +1023,40 @@ var tries = 0;
   function browserRun() {
     if (!listen.on || listen.mode !== 'browser' || rec) return;
     var R = window.SpeechRecognition || window.webkitSpeechRecognition;
-    var r = new R(), sent = {};                         // sent[k]：第 k 個結果已經處理過，不會送兩次
+    var r = new R(), sent = {}, committed = false;      // sent[k]：第 k 個結果已經處理過；committed：靜默超時已搶先送出
     r.lang = 'zh-TW'; r.interimResults = true; r.continuous = true;
     rec = r; listen.lastAt = Date.now();
     r.onstart = function () { listen.lastAt = Date.now(); };
     r.onresult = function (ev) {
+      if (committed) return;
       listen.fails = 0; listen.lastAt = Date.now();
-      var interim = '';
+      var interim = '', gotFinal = false;
       for (var k = ev.resultIndex; k < ev.results.length; k++) {
         var res = ev.results[k], t = res[0].transcript;
         if (!res.isFinal) { interim += t; continue; }
         if (sent[k]) continue;
-        sent[k] = true;
+        sent[k] = true; gotFinal = true;
         if (isEchoText(t.trim())) continue;            // 音檔 TTS 殘餘回音過濾（第二道防線）
         if (tts.audioPlaying && t.trim()) stopTTS();   // 玩家插話 → 立刻切斷笨笨講話
         if (t.trim() && !ttsBusy()) send(t.trim());    // 笨笨在講話（或剛講完）時聽到的不算
+      }
+      if (gotFinal || !interim.trim()) {
+        clearTimeout(listen.interimTimer); listen.interimTimer = null; listen.interimText = '';
+      } else if (interim.trim() !== listen.interimText) {
+        listen.interimText = interim.trim();
+        clearTimeout(listen.interimTimer);
+        listen.interimTimer = setTimeout(function () {
+          listen.interimTimer = null;
+          var text = listen.interimText.trim();
+          listen.interimText = '';
+          if (!listen.on || rec !== r || committed || !text) return;
+          if (isEchoText(text) || ttsBusy()) { try { r.stop(); } catch (err) { } return; }
+          committed = true;
+          if (tts.audioPlaying) stopTTS();
+          send(text, 'voice');
+          setListenUI(true);
+          try { r.stop(); } catch (err) { }            // 讓瀏覽器重開下一輪，避免晚到的 isFinal 重複送
+        }, INTERIM_COMMIT_MS);
       }
       if (listen.on) setListenUI(true, interim);
     };
@@ -1014,6 +1068,7 @@ var tries = 0;
       }
     };
     r.onend = function () {
+      clearTimeout(listen.interimTimer); listen.interimTimer = null; listen.interimText = '';
       if (rec === r) rec = null;
       if (listen.on && listen.mode === 'browser') setTimeout(browserRun, 300);   // 還開著 → 重新開始聽
     };
@@ -1419,14 +1474,22 @@ class WidgetGame:
             self._take_input()
 
     def _on_act(self, change):
-        """畫面上的 HTML 按鈕（data-act）：前端寫進隱藏文字框，這裡分派。"""
+        """畫面上的 HTML 按鈕（data-act）與可靠指令通道（cmd）：前端寫進隱藏文字框，這裡分派。"""
         raw = change["new"]
         if not raw:
             return
         self.act_in.value = ""
         try:
-            act = json.loads(raw).get("a")
+            msg = json.loads(raw)
+            act = msg.get("a")
         except (ValueError, AttributeError):
+            return
+        if act == "cmd":
+            v = msg.get("v")
+            txt = v.get("text", "") if isinstance(v, dict) else str(v or "")
+            src = v.get("source", "text") if isinstance(v, dict) else "text"
+            if txt.strip():
+                self._take_input(txt, source=src)
             return
         handler = {"back": self._on_back, "reset": lambda: self._reset(self.session.game.level_id),
                    "next": self._on_next, "home": self._on_home, "info": self._on_info,
